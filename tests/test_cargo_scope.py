@@ -309,6 +309,16 @@ def test_a_test_file_in_an_excluded_package_still_gets_its_own_call(tmp_path):
     assert calls == ["test --workspace --exclude b"]
 
 
+def test_an_exclude_pattern_matching_the_package_keeps_the_test_file_call(tmp_path):
+    for excluded in ("--exclude 'a*'", "--exclude='[ab]'", "--exclude '?'"):
+        _, calls = run_target(tmp_path, f"crates/a/tests/t.rs --workspace {excluded}")
+
+        suite = f"test --workspace {excluded.replace(chr(39), '')}"
+        assert calls == ["test -p a --test t", suite], excluded
+    _, calls = run_target(tmp_path, "crates/a/tests/t.rs --workspace --exclude 'b*'")
+    assert calls == ["test --workspace --exclude b*"]
+
+
 def test_every_spelling_of_a_package_selector_is_recognised(tmp_path):
     for selector in ("-p b", "-pb", "-p=b", "--package b", "--package=b"):
         _, calls = run_target(tmp_path, f"crates/a/tests/t.rs {selector}")

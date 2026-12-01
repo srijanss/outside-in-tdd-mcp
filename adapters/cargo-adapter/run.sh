@@ -174,11 +174,16 @@ def _uncovered(
     )
     if not whole_workspace and not selected:
         return None
-    excluded = {value for option, value, _ in options if option == "--exclude"}
+    # ``--exclude`` takes glob patterns as well as names.
+    excluded = [value for option, value, _ in options if option == "--exclude"]
     uncovered = [
         call
         for call in path_calls
-        if (call[1] in excluded if whole_workspace else call[1] not in selected)
+        if (
+            any(fnmatchcase(call[1], pattern) for pattern in excluded)
+            if whole_workspace
+            else call[1] not in selected
+        )
         or not _targets_include(options, call[3])
     ]
     shared = [
