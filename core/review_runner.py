@@ -40,6 +40,35 @@ def _ledger(rounds: list[dict], live: list[dict]) -> list[dict]:
     return ledger
 
 
+# Ledger statuses of work that was finished, so its commits are there to review.
+BUILT_STATUSES = ("completed", "awaiting_delivery")
+
+
+def _features_in_diff(entries, base: str, head: str, repo) -> list[dict]:
+    """The built features of the ledger whose commits ``base..head`` holds:
+    those started at base, or at a commit after it and before head. A
+    feature's own commits come after the HEAD it started at."""
+    built = [
+        entry
+        for entry in entries
+        if isinstance(entry, dict)
+        and entry.get("status") in BUILT_STATUSES
+        and isinstance(entry.get("featureName"), str)
+        and isinstance(entry.get("startHead"), str)
+    ]
+    if not built:
+        return []
+    commits = subprocess.run(
+        ["git", "rev-list", f"{base}..{head}"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    starts = {base, *commits} - {head}
+    return [entry for entry in built if entry["startHead"] in starts]
+
+
 def review_scope(start: str, categories=None) -> str:
     """The findings/rounds scope of a review of ``start``. Each category
     subset keeps its own round history: rounds only review what changed since
@@ -69,7 +98,10 @@ class ReviewManager:
         runner,
         findings_lock=nullcontext,
         rounds_path=None,
+        load_features=lambda: [],
     ):
+        # The feature ledger, read afresh for each review's prompt.
+        self.load_features = load_features
         self.project_root = project_root
         self.findings_path = findings_path
         self.rounds_path = rounds_path or str(
@@ -145,7 +177,12 @@ class ReviewManager:
             text=True,
         ).stdout
         prompt = build_review_prompt(
-            diff, ledger=_ledger(rounds, live), categories=categories
+            diff,
+            ledger=_ledger(rounds, live),
+            categories=categories,
+            features=_features_in_diff(
+                self.load_features(), base, resolved["head"], self.project_root
+            ),
         )
         primary = build_reviewer_command(
             prompt, reviewer=reviewer, model=model, thinking=thinking,

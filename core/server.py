@@ -2028,6 +2028,7 @@ class TDDServer:
                 runner=self._review_runner,
                 findings_lock=self._review_findings_lock,
                 rounds_path=self.review_rounds_path,
+                load_features=self._load_features,
             )
         return self._review_manager_instance
 
@@ -2180,6 +2181,12 @@ class TDDServer:
                         plan_entry["kind"] = kind
                     for stale in REFACTOR_RESULT_FIELDS:
                         plan_entry.pop(stale, None)
+                    # Tells a review whether this feature's commits are in
+                    # its range: they all come after this one.
+                    plan_entry.pop("startHead", None)
+                    start_head = self._git_output("rev-parse", "HEAD")
+                    if start_head:
+                        plan_entry["startHead"] = start_head.strip()
                     plan_entry["testFile"] = arguments["testFile"]
                     plan_entry["targetFiles"] = list(arguments["targetFiles"])
                     plan_entry["recordedAt"] = datetime.now(timezone.utc).isoformat()
