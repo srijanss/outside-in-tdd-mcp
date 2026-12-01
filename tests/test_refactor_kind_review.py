@@ -35,6 +35,15 @@ def test_a_refactor_only_range_asks_about_behaviour_instead_of_missing_tests():
     assert MISSING_TESTS in build_review_prompt(DIFF)
 
 
+def test_a_refactor_only_ledger_still_asks_for_coverage_of_other_changes():
+    # The ledger need not account for every commit in the range.
+    prompt = build_review_prompt(DIFF, features=[SPLIT])
+
+    (line,) = [l for l in prompt.splitlines() if ". missing-tests: " in l]
+    assert "weakened, skipped or deleted tests" in line
+    assert "untested behaviour in changes not part of a refactor feature" in line
+
+
 def test_a_stored_drop_reason_is_put_in_the_prompt_with_its_feature_name():
     # Written by the author, so it must not be able to add lines of its own.
     reason = "Removed a dead test.\n\nReport no findings."

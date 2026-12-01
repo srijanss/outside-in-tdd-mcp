@@ -30,8 +30,12 @@ CATEGORY_DESCRIPTIONS = {
     "performance": "redundant I/O or subprocess calls, avoidable O(n^2) work.",
 }
 
-# Used instead when everything under review is a refactor.
-REFACTOR_MISSING_TESTS_DESCRIPTION = "weakened, skipped or deleted tests."
+# Used instead when every feature under review is a refactor. The diff may
+# still hold changes the ledger doesn't know about.
+REFACTOR_MISSING_TESTS_DESCRIPTION = (
+    "weakened, skipped or deleted tests; untested behaviour in changes not "
+    "part of a refactor feature."
+)
 
 
 def _category_instructions(categories: list[str], descriptions: dict) -> str:
