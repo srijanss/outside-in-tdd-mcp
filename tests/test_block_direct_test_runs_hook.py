@@ -97,6 +97,33 @@ def test_gate_fix_session_is_denied_a_multi_line_command(command):
     assert _decision(command, gate_fix="1") == "deny"
 
 
+def test_gate_fix_session_is_denied_a_second_package():
+    command = "cargo nextest run -p orq-core -p orq-remote"
+    assert _decision(command, gate_fix="1") == "deny"
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ("-p x -p y", "deny"),
+        ("-p x filter -p y", "deny"),
+        ("-p x --package y", "deny"),
+        ("--package x -p y", "deny"),
+        ("--package x --package y", "deny"),
+        ("-p x --package=y", "deny"),
+        ("-p x -py", "deny"),
+        ("-p x -p=y", "deny"),
+        ("-p x -vp y", "deny"),
+        ("-p x --profile ci --no-capture", None),
+        ("--package x --partition count:1/2", None),
+        ("-p x -j 4 --features a/b", None),
+        ("-p orq-p --lib web-p", None),
+    ],
+)
+def test_gate_fix_session_allows_exactly_one_package_selector(args, expected):
+    assert _decision(f"cargo nextest run {args}", gate_fix="1") == expected
+
+
 @pytest.mark.parametrize(
     "command",
     [

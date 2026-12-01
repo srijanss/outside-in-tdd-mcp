@@ -14,11 +14,14 @@ cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
 # substitutions, quotes or redirections), and never a whole-workspace run: the gate does that.
 gate_fix_rerun='^[[:space:]]*cargo[[:space:]]+nextest[[:space:]]+run[[:space:]]+(-p|--package)[[:space:]]+[A-Za-z0-9_-]+([[:space:]]+[A-Za-z0-9_:.=/-]+)*[[:space:]]*$'
 whole_workspace='(^|[[:space:]])--(workspace|all|exclude)([[:space:]=]|$)'
-# grep matches line by line, so a multi-line command is refused before either match.
+# Two package selectors, counting attached and clustered short forms (-py, -p=y, -vp).
+second_package='[[:space:]](-[A-Za-z]*p|--package[[:space:]=]).*[[:space:]](-[A-Za-z]*p|--package([[:space:]=]|$))'
+# grep matches line by line, so a multi-line command is refused before any match.
 if [ "${ORQ_GATE_FIX:-}" = "1" ] \
   && [[ "$cmd" != *$'\n'* ]] \
   && printf '%s' "$cmd" | grep -Eq "$gate_fix_rerun" \
-  && ! printf '%s' "$cmd" | grep -Eq -- "$whole_workspace"; then
+  && ! printf '%s' "$cmd" | grep -Eq -- "$whole_workspace" \
+  && ! printf '%s' "$cmd" | grep -Eq -- "$second_package"; then
   echo '{}'
   exit 0
 fi
