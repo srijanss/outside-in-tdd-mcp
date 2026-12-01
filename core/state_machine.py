@@ -29,15 +29,37 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
-PHASES = ("red", "verify_red", "implement", "verify_green", "refactor")
+PHASES = (
+    "baseline",
+    "red",
+    "verify_red",
+    "implement",
+    "verify_green",
+    "refactor",
+)
+
+# "tdd" runs the RED-first cycle; "refactor" is a behaviour-preserving change
+# that goes from a green BASELINE straight to REFACTOR.
+KINDS = ("tdd", "refactor")
 
 TOOLS_BY_PHASE = {
+    "baseline": ("run_tests", "get_status"),
     "red": ("write_test", "run_tests", "get_status", "init_feature"),
     "verify_red": ("verify", "get_status"),
     "implement": ("write_code", "run_tests", "get_status"),
     "verify_green": ("verify", "get_status"),
     "refactor": ("refactor_code", "run_tests", "get_status"),
 }
+
+# REFACTOR in a refactor feature, which has no other phase to change files in.
+REFACTOR_KIND_TOOLS = (
+    "write_code",
+    "write_test",
+    "refactor_code",
+    "run_tests",
+    "get_status",
+    "complete_feature",
+)
 
 
 class PhaseError(Exception):
@@ -50,6 +72,10 @@ class NoActiveFeatureError(Exception):
 
 class InvalidTargetFilesError(Exception):
     """Raised when target_files isn't a list/tuple of strings."""
+
+
+class InvalidKindError(Exception):
+    """Raised when a feature's kind isn't one of KINDS."""
 
 
 def _validate_target_files(target_files: Any) -> tuple[str, ...]:
@@ -73,6 +99,14 @@ def _validate_target_files(target_files: Any) -> tuple[str, ...]:
             f"target_files must not contain duplicate entries — got: {target_files!r}."
         )
     return tuple(target_files)
+
+
+def _counted_run(data: Any) -> dict[str, Any] | None:
+    """A persisted baseline/verification record, or None when it is missing
+    or has no integer passed count."""
+    if isinstance(data, dict) and type(data.get("passed")) is int:
+        return data
+    return None
 
 
 # Substrings that show up in a test-runner failure message when the test
@@ -149,6 +183,11 @@ class TDDStateMachine:
         self.feature_name: str | None = None
         self.stack: list[_Level] = []
         self.review_finding: dict[str, Any] | None = None
+        self.kind: str = "tdd"
+        # Refactor kind: the green run that opened REFACTOR.
+        self.baseline: dict[str, Any] | None = None
+        # Refactor kind: the passing run since the last declared change.
+        self.verification: dict[str, Any] | None = None
 
     # -- current (top-of-stack) level, exposed as plain attributes -----
 
@@ -192,12 +231,17 @@ class TDDStateMachine:
         test_file: str,
         target_files: list[str],
         review_finding: dict[str, Any] | None = None,
+        kind: str = "tdd",
     ) -> None:
         if self.stack:
             raise PhaseError(
                 f"A feature ('{self.feature_name}') is already active — "
                 "call complete_feature() or reset_feature() before "
                 "starting a new one."
+            )
+        if kind not in KINDS:
+            raise InvalidKindError(
+                f"Unknown feature kind {kind!r}: use one of {', '.join(KINDS)}."
             )
         validated = _validate_target_files(target_files)
         if validated:
@@ -212,20 +256,33 @@ class TDDStateMachine:
         self.feature_name = name
         self.stack = [_Level(test_file=test_file, target_files=validated)]
         self.review_finding = review_finding
+        self.kind = kind
+        if kind == "refactor":
+            self.stack[0].phase = "baseline"
 
     def reset_feature(self) -> None:
         self.feature_name = None
         self.stack = []
         self.review_finding = None
+        self.kind = "tdd"
+        self.baseline = None
+        self.verification = None
 
-    def complete_feature(self) -> dict[str, Any]:
+    def complete_feature(
+        self, test_count_drop_reason: str | None = None
+    ) -> dict[str, Any]:
         """Mark the current feature done. Requires being back at the base
         level (depth 1 — return_to_parent() out of any drill-downs first)
         with at least one full cycle finished there and no newer test
         declared since the last one closed. Distinct from
         reset_feature(), which discards a feature unconditionally from any
-        phase or depth."""
+        phase or depth.
+
+        A refactor feature instead needs a passing run since its last change;
+        test_count_drop_reason explains a passed count below its baseline."""
         self._require_feature()
+        if self.kind == "refactor":
+            return self._complete_refactor(test_count_drop_reason)
         if len(self.stack) != 1:
             raise PhaseError(
                 "complete_feature() is only allowed at the base level "
@@ -259,9 +316,48 @@ class TDDStateMachine:
         self.reset_feature()
         return summary
 
+    def _complete_refactor(
+        self, test_count_drop_reason: str | None
+    ) -> dict[str, Any]:
+        self._require_phase("refactor", "complete_feature")
+        if self.verification is None:
+            raise PhaseError(
+                "complete_feature() needs a passing run_tests() after the "
+                "last code change — run it, then complete."
+            )
+        baseline = self.baseline["passed"]
+        passed = self.verification["passed"]
+        counts = {"baselinePassed": baseline, "passedCount": passed}
+        if passed < baseline:
+            reason = test_count_drop_reason
+            if not isinstance(reason, str) or not reason.strip():
+                raise PhaseError(
+                    f"{passed} test(s) passed, below the baseline of "
+                    f"{baseline}. Restore the missing tests and rerun, or "
+                    "pass complete_feature(testCountDropReason=...) saying "
+                    "why the count dropped."
+                )
+            counts["testCountDropReason"] = reason.strip()
+        base = self.stack[0]
+        summary = {
+            "featureName": self.feature_name,
+            "testFile": base.test_file,
+            "cyclesCompleted": base.cycle_count,
+            "reviewFinding": self.review_finding,
+            "refactor": {"kind": self.kind, **counts},
+        }
+        self.reset_feature()
+        return summary
+
     # -- drill-down stack ------------------------------------------------
 
     def drill_down(self, test_file: str, target_files: list[str]) -> None:
+        if self.kind == "refactor":
+            raise PhaseError(
+                "drill_down() is not available in a refactor feature: it "
+                "writes no new behavior test-first, and write_code accepts "
+                "any file. New behavior needs a tdd feature of its own."
+            )
         """Push a nested test target on top of the current one. Only
         allowed while IMPLEMENT-ing the level above — you're mid
         implementation and need a lower-level test (a different app, a unit
@@ -356,6 +452,11 @@ class TDDStateMachine:
             )
 
     def write_test(self, test_name: str) -> None:
+        if self.kind == "refactor":
+            # Moving or renaming tests is a change like any other.
+            self._require_phase("refactor", "write_test")
+            self.verification = None
+            return
         self._require_declarable_phase("write_test")
         self.stack[-1].test_declared = True
 
@@ -371,6 +472,11 @@ class TDDStateMachine:
         self.stack[-1].test_declared = True
 
     def write_code(self, file_path: str) -> None:
+        if self.kind == "refactor":
+            # No drill-down exists to declare files with, so any file.
+            self._require_phase("refactor", "write_code")
+            self.verification = None
+            return
         self._require_phase("implement", "write_code")
         level = self.stack[-1]
         # Exact string match on purpose -- no path normalization ("./f.py"
@@ -387,6 +493,7 @@ class TDDStateMachine:
 
     def refactor_code(self, description: str) -> None:
         self._require_phase("refactor", "refactor_code")
+        self.verification = None
 
     def verify(self) -> None:
         """User confirms the current checkpoint (a failing test in RED, or
@@ -423,10 +530,16 @@ class TDDStateMachine:
         raw_output: str = "",
         suppress_stub_hint: bool = False,
         refactor_blocker: str | None = None,
+        scope: str = "skip",
+        worktree: dict[str, Any] | None = None,
     ) -> str:
         """Records the run and advances the phase on its counts.
         refactor_blocker, when given, is why this run can't close a REFACTOR
-        whatever the counts say; it becomes last_error."""
+        (or set a refactor feature's baseline) whatever the counts say; it
+        becomes last_error. scope is the regression scope that ran with the
+        target, which a refactor feature holds to its baseline's. worktree is
+        the caller's opaque snapshot of the files that run tested, kept with
+        a refactor feature's verification."""
         self._require_feature()
         level = self.stack[-1]
         level.last_result = TestResult(
@@ -438,7 +551,24 @@ class TDDStateMachine:
         )
         level.last_error = None
 
-        if level.phase == "red":
+        if level.phase == "baseline":
+            if refactor_blocker:
+                level.last_error = refactor_blocker
+            elif failed == 0 and passed > 0:
+                level.phase = "refactor"
+                self.baseline = {"passed": passed, "scope": scope}
+                # Nothing has changed since this run, so it verifies too.
+                self.verification = {"passed": passed, "worktree": worktree}
+            else:
+                reason = (
+                    f"{failed} test(s) failed" if failed else "no tests passed"
+                )
+                level.last_error = (
+                    f"The baseline failed ({reason}): the code must be green "
+                    "before the refactor starts. Fix it and rerun run_tests()."
+                )
+
+        elif level.phase == "red":
             if failed > 0:
                 level.phase = "verify_red"
                 if not suppress_stub_hint and _looks_like_missing_symbol(
@@ -472,6 +602,12 @@ class TDDStateMachine:
                 # A rerun contradicts the green checkpoint: back to fixing.
                 level.phase = "implement"
 
+        elif level.phase == "refactor" and self.kind == "refactor":
+            # No next cycle: it stays in REFACTOR until completed.
+            self._verify_refactor(
+                passed, failed, refactor_blocker, scope, worktree
+            )
+
         elif level.phase == "refactor":
             if refactor_blocker:
                 level.last_error = refactor_blocker
@@ -491,6 +627,37 @@ class TDDStateMachine:
                 # stay REFACTOR
 
         return self.phase
+
+    def _verify_refactor(
+        self,
+        passed: int,
+        failed: int,
+        refactor_blocker: str | None,
+        scope: str,
+        worktree: dict[str, Any] | None,
+    ) -> None:
+        """What a refactor feature's REFACTOR run means for completing it."""
+        level = self.stack[-1]
+        baseline_scope = self.baseline["scope"]
+        if refactor_blocker or failed > 0:
+            self.verification = None
+            level.last_error = refactor_blocker or "Refactor broke the tests."
+        elif scope.split() != baseline_scope.split():
+            # Says nothing about the baseline's tests, either way.
+            level.last_error = (
+                f"This run's regression scope ('{scope}') differs from the "
+                f"baseline's ('{baseline_scope}'), so it doesn't count for "
+                "complete_feature(). Rerun run_tests() with no "
+                "regressionScope."
+            )
+        elif passed > 0:
+            self.verification = {"passed": passed, "worktree": worktree}
+        else:
+            self.verification = None
+            level.last_error = (
+                "No tests ran during the refactor check. Fix the test target "
+                "and rerun."
+            )
 
     # -- introspection ---------------------------------------------------
 
@@ -529,6 +696,15 @@ class TDDStateMachine:
                 for lvl in self.stack
             ],
             "reviewFinding": self.review_finding,
+            **(
+                {
+                    "kind": self.kind,
+                    "baseline": self.baseline,
+                    "verification": self.verification,
+                }
+                if self.kind == "refactor"
+                else {}
+            ),
         }
 
     @classmethod
@@ -601,6 +777,18 @@ class TDDStateMachine:
             return cls()
         sm.feature_name = feature_name
         sm.stack = levels
+        if data.get("kind") == "refactor":
+            sm.kind = "refactor"
+            sm.baseline = _counted_run(data.get("baseline"))
+            if sm.baseline is None or not isinstance(
+                sm.baseline.get("scope"), str
+            ):
+                sm.baseline = None
+                # Without it the feature can't complete: run it again.
+                for level in levels:
+                    level.phase = "baseline"
+            else:
+                sm.verification = _counted_run(data.get("verification"))
         review_finding = data.get("reviewFinding")
         if (
             isinstance(review_finding, dict)
@@ -613,6 +801,8 @@ class TDDStateMachine:
     def available_tools(self) -> tuple:
         if self.phase is None:
             return ("init_feature", "get_status")
+        if self.kind == "refactor" and self.phase == "refactor":
+            return REFACTOR_KIND_TOOLS
         return TOOLS_BY_PHASE[self.phase]
 
     def status(
@@ -634,6 +824,12 @@ class TDDStateMachine:
             "cycleCount": self.cycle_count,
             "lastError": self.last_error,
         }
+        # Only refactor features: a tdd feature's payload stays as it was.
+        if self.kind == "refactor":
+            payload["kind"] = self.kind
+            payload["baselinePassed"] = (
+                None if self.baseline is None else self.baseline["passed"]
+            )
         if include_stack:
             payload["stack"] = [
                 {

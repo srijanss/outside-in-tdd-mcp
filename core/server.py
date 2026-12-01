@@ -54,6 +54,7 @@ from core.research_log import list_research as _list_research_entries
 from core.research_log import record_research as _record_research_entry
 from core.skill_prompts import skill_prompt, skill_prompts
 from core.state_machine import (
+    InvalidKindError,
     InvalidTargetFilesError,
     NoActiveFeatureError,
     PhaseError,
@@ -87,7 +88,10 @@ TOOLS = [
     types.Tool(
         name="init_feature",
         description=(
-            "Start a new TDD feature. Sets phase to RED. If featureName "
+            "Start a new TDD feature. Sets phase to RED, or to BASELINE for "
+            "kind \"refactor\" (a behaviour-preserving change with no failing "
+            "test to start from: a green run_tests there opens REFACTOR, with "
+            "no RED, IMPLEMENT or verify). If featureName "
             "matches an entry in .tdd-features.json (an upfront plan "
             "breakdown), checks that entry's dependsOn are all "
             "'completed' first (rejecting with an error listing any "
@@ -137,6 +141,15 @@ TOOLS = [
                         "The scope the reviewFindingId was recorded under."
                     ),
                 },
+                "kind": {
+                    "type": "string",
+                    "enum": ["tdd", "refactor"],
+                    "description": (
+                        "\"refactor\" for a behaviour-preserving change: the "
+                        "feature starts in BASELINE instead of RED. Omit for "
+                        "the ledger entry's own kind, else \"tdd\"."
+                    ),
+                },
             },
             "required": ["featureName", "testFile", "targetFiles"],
         },
@@ -152,7 +165,9 @@ TOOLS = [
             "cycle. Only checked when a test-name pattern applies: "
             "testNamePattern (a regex whose first group is the test name) "
             "in .tdd-config.json, or the built-in default for adapter "
-            "pytest-adapter, vitest-adapter or cargo-adapter."
+            "pytest-adapter, vitest-adapter or cargo-adapter.\n\nIn a refactor "
+            "feature: REFACTOR phase only, to move or rename tests, with no "
+            "such checks."
         ),
         inputSchema={
             "type": "object",
@@ -194,7 +209,8 @@ TOOLS = [
             "return / NotImplementedError) — its real logic gets its own "
             "drill_down with its own failing test later. Gut-check: if "
             "removing a chunk of what you wrote wouldn't make the current "
-            "failing test fail again, don't write that chunk yet."
+            "failing test fail again, don't write that chunk yet.\n\nIn a "
+            "refactor feature: REFACTOR phase, any file."
         ),
         inputSchema={
             "type": "object",
@@ -246,7 +262,11 @@ TOOLS = [
             "With no active feature it runs a check: regressionScope names "
             "what to run, the reply has mode: \"check\" with testResult "
             "(counts, failures, output), and nothing is recorded or changed; "
-            "advance is ignored."
+            "advance is ignored. In a refactor feature the BASELINE run takes "
+            "its regressionScope the same way (a baselineNote asks for it): a "
+            "green run records the passed count and scope and opens REFACTOR. "
+            "Later runs use that scope when regressionScope is omitted, stay "
+            "in REFACTOR, and count for complete_feature only with it."
         ),
         inputSchema={
             "type": "object",
@@ -395,9 +415,25 @@ TOOLS = [
         description=(
             "Mark the current feature complete and clear its state. Only "
             "at base level (depth 1) in RED phase, after >=1 full cycle, "
-            "with no test declared since the last cycle closed."
+            "with no test declared since the last cycle closed. A refactor "
+            "feature instead needs REFACTOR and a passing run_tests, with the "
+            "baseline's scope, after the last code change (in git, undeclared "
+            "edits count too), with no fewer tests passing than in the "
+            "baseline unless testCountDropReason says why."
         ),
-        inputSchema={"type": "object", "properties": {}},
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "testCountDropReason": {
+                    "type": "string",
+                    "description": (
+                        "Refactor features only: why fewer tests passed than "
+                        "in the baseline. Required then, and kept on the "
+                        "ledger entry for the review."
+                    ),
+                },
+            },
+        },
     ),
     types.Tool(
         name="drill_down",
@@ -407,7 +443,8 @@ TOOLS = [
             "the current level's declared targetFiles (e.g. a new module or "
             "collaborator), new or existing. IMPLEMENT phase only; runs its "
             "own RED->...->REFACTOR cycle scoped to targetFiles declared "
-            "here. Call return_to_parent when done."
+            "here. Call return_to_parent when done. Refused in a refactor "
+            "feature."
         ),
         inputSchema={
             "type": "object",
@@ -628,6 +665,12 @@ MAX_FAILURE_MESSAGE_CHARS = 500
 # held to the same.
 MAX_RAW_OUTPUT_CHARS = 3000
 FILE_EXTENSION = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,4}$")
+# What completing a refactor feature adds to its ledger entry.
+REFACTOR_RESULT_FIELDS = ("baselinePassed", "passedCount", "testCountDropReason")
+BASELINE_SCOPE_NOTE = (
+    "Choose a regression scope covering what the refactor can affect: "
+    "complete_feature needs a passing run with this same scope."
+)
 NO_RECREATE_DB_ARGS_ERROR = (
     "recreateDb requires 'recreateDbArgs' to be set in .tdd-config.json "
     "(e.g. \"--create-db\"); this adapter has no default for this project."
@@ -1339,15 +1382,67 @@ class TDDServer:
         paths = self._changed_paths()
         if paths is None:
             return None
-        state: dict[str, str | None] = {}
-        for path in paths:
-            try:
-                stat = (Path(self.project_root) / path).stat()
-                # Size + mtime instead of a content hash: no file reads.
-                state[path] = f"{stat.st_size}:{stat.st_mtime_ns}"
-            except OSError:
-                state[path] = None
-        return state
+        return {path: self._file_signature(path) for path in paths}
+
+    def _file_signature(self, path: str) -> str | None:
+        """Size + mtime instead of a content hash (no file reads), or None
+        for a file that isn't there."""
+        try:
+            stat = (Path(self.project_root) / path).stat()
+        except OSError:
+            return None
+        return f"{stat.st_size}:{stat.st_mtime_ns}"
+
+    def _git_output(self, *args: str) -> str | None:
+        """git's stdout in project_root, or None when git fails."""
+        try:
+            result = subprocess.run(
+                ["git", *args],
+                cwd=self.project_root,
+                capture_output=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if result.returncode != 0:
+            return None
+        return result.stdout.decode("utf-8", "replace")
+
+    def _tested_snapshot(self) -> dict[str, Any] | None:
+        """The commit and uncommitted files a test run saw, or None without
+        git. _files_changed_since compares against it."""
+        files = self._worktree_state()
+        if files is None:
+            return None
+        head = self._git_output("rev-parse", "HEAD")
+        return {"head": head and head.strip(), "files": files}
+
+    def _files_changed_since(self, snapshot: dict[str, Any]) -> list[str]:
+        """Files that differ from what `snapshot` saw, whether or not any
+        tool declared them. Committing them unchanged is not a difference.
+        Empty when git can't tell."""
+        now = self._tested_snapshot()
+        if now is None:
+            return []
+        then = snapshot.get("files") or {}
+        candidates = set(then) | set(now["files"])
+        old, new = snapshot.get("head"), now["head"]
+        if old and new and old != new:
+            committed = self._git_output(
+                "diff", "--name-only", "-z", "--no-renames", "--relative",
+                old, new,
+            )
+            candidates.update(
+                path
+                for path in (committed or "").split("\0")
+                if path and not Path(path).name.startswith(".tdd-")
+            )
+        # A candidate the run saw as committed and clean has changed since.
+        return sorted(
+            path
+            for path in candidates
+            if path not in then or self._file_signature(path) != then[path]
+        )
 
     def _declared_paths(self) -> list[str]:
         paths: list[str] = []
@@ -1375,7 +1470,10 @@ class TDDServer:
     def _drift_evidence(self, declared: list[str] | None = None) -> dict[str, Any]:
         """Soft check: files changed since the feature started (or the last
         report) that aren't a declared test file or target file of any
-        level. Empty when git is unavailable or nothing drifted."""
+        level. Empty when git is unavailable or nothing drifted, and for a
+        refactor feature, which may change any file."""
+        if self.sm.kind == "refactor":
+            return {}
         current = self._worktree_state()
         if current is None:
             return {}  # git unavailable/failed: keep the baseline as it was
@@ -1781,11 +1879,12 @@ class TDDServer:
         test_file: str | None,
         target_files: list[str] | None = None,
         cycles_completed: int,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         """Upsert this feature's entry in the ledger — updates the plan
         entry in place (preserving its dependsOn/description) if one
         already exists from an upfront plan, otherwise appends a new one
-        for a feature started ad hoc."""
+        for a feature started ad hoc. ``extra`` adds further fields."""
         with self._features_lock():
             features = self._load_features()
             entry = self._find_feature(features, feature_name)
@@ -1797,6 +1896,7 @@ class TDDServer:
             entry["cyclesCompleted"] = cycles_completed
             entry["status"] = status
             entry["recordedAt"] = datetime.now(timezone.utc).isoformat()
+            entry.update(extra or {})
             self._save_features(features)
 
     def _log_event(self, event: str, **fields: Any) -> None:
@@ -2044,11 +2144,15 @@ class TDDServer:
                         if review_finding_id
                         else None
                     )
+                    kind = arguments.get("kind")
+                    if kind is None:
+                        kind = (plan_entry or {}).get("kind") or "tdd"
                     self.sm.init_feature(
                         feature_name,
                         arguments["testFile"],
                         arguments["targetFiles"],
                         review_finding=review_finding,
+                        kind=kind,
                     )
                     # Only once the feature really started: a rejected call
                     # must not wipe the running feature's baselines.
@@ -2067,6 +2171,11 @@ class TDDServer:
                         plan_entry = {"featureName": feature_name, "dependsOn": []}
                         features.append(plan_entry)
                     plan_entry["status"] = "in_progress"
+                    # The kind this run has, and nothing an earlier one counted.
+                    if kind == "refactor" or "kind" in plan_entry:
+                        plan_entry["kind"] = kind
+                    for stale in REFACTOR_RESULT_FIELDS:
+                        plan_entry.pop(stale, None)
                     plan_entry["testFile"] = arguments["testFile"]
                     plan_entry["targetFiles"] = list(arguments["targetFiles"])
                     plan_entry["recordedAt"] = datetime.now(timezone.utc).isoformat()
@@ -2076,6 +2185,11 @@ class TDDServer:
 
             if name == "write_test":
                 self.sm.write_test(arguments["testName"])
+                if self.sm.kind == "refactor":
+                    # A moved or renamed test may live in any file, and there
+                    # is no cycle to hold to one new test.
+                    self._log_event("write_test", testName=arguments["testName"])
+                    return self._text({"ok": True})
                 evidence = self._declare_evidence(self.sm.test_file)
                 new_tests = self._new_test_names(self.sm.depth, self.sm.test_file)
                 if len(new_tests) > 1:
@@ -2262,12 +2376,24 @@ class TDDServer:
                 if held_error:
                     return self._error(held_error)
                 target_files = list(self.sm.target_files)
-                summary = self.sm.complete_feature()
+                tested = (self.sm.verification or {}).get("worktree")
+                changed = self._files_changed_since(tested) if tested else []
+                if changed:
+                    return self._error(
+                        "complete_feature() needs a passing run_tests() "
+                        "after the last code change: these files changed "
+                        f"since that run: {', '.join(changed)}."
+                    )
+                summary = self.sm.complete_feature(
+                    arguments.get("testCountDropReason")
+                )
+                refactor = summary.get("refactor", {})
                 self._log_event(
                     "complete_feature",
                     featureName=summary["featureName"],
                     testFile=summary["testFile"],
                     cyclesCompleted=summary["cyclesCompleted"],
+                    **refactor,
                 )
                 self._record_feature(
                     status="completed",
@@ -2275,6 +2401,7 @@ class TDDServer:
                     test_file=summary["testFile"],
                     target_files=target_files,
                     cycles_completed=summary["cyclesCompleted"],
+                    extra=refactor,
                 )
                 if summary.get("reviewFinding"):
                     self._mark_review_finding_fixed(summary["reviewFinding"])
@@ -2432,7 +2559,12 @@ class TDDServer:
 
             return self._error(f"Unknown tool: {name}")
 
-        except (PhaseError, NoActiveFeatureError, InvalidTargetFilesError) as exc:
+        except (
+            PhaseError,
+            NoActiveFeatureError,
+            InvalidTargetFilesError,
+            InvalidKindError,
+        ) as exc:
             return self._error(str(exc))
         except KeyError as exc:
             return self._error(f"Missing required argument: {exc}")
@@ -2686,9 +2818,13 @@ class TDDServer:
         # target), so a regression elsewhere can't slip through unnoticed.
         # Nested drill-down levels skip this; only the outer feature's
         # cycle gates completion.
-        would_close_base_refactor = (
-            self.sm.phase == "refactor" and self.sm.depth == 1 and default_test_dir
-        )
+        # A refactor feature's BASELINE is gated the same way: it fixes what
+        # every later run, and so completion, is held to.
+        refactor_kind = self.sm.kind == "refactor"
+        gates_base = self.sm.depth == 1 and self.sm.phase in ("baseline", "refactor")
+        if refactor_kind and self.sm.phase == "refactor" and regression_scope is None:
+            regression_scope = self.sm.baseline["scope"]
+        would_close_base_refactor = gates_base and default_test_dir
         # Running the full defaultTestDir sweep unconditionally can be an
         # unwanted surprise for a large/slow suite — pause and let the
         # caller choose a scope (or "skip") instead of just doing it,
@@ -2698,11 +2834,15 @@ class TDDServer:
             return {
                 "needsRegressionScopeConfirmation": True,
                 **self._regression_scopes(config, default_test_dir),
+                **(
+                    {"baselineNote": BASELINE_SCOPE_NOTE}
+                    if self.sm.phase == "baseline"
+                    else {}
+                ),
                 **self.sm.status(),
             }
         sweeping_given_scope = (
-            self.sm.phase == "refactor"
-            and self.sm.depth == 1
+            gates_base
             and regression_scope not in (None, "skip")
             # A blank scope names nothing to run, and the configured
             # expression is what the adapter already takes.
@@ -2756,9 +2896,7 @@ class TDDServer:
         # paths for free. A given regression scope is the exception: it runs
         # in a call of its own, because the selectors and filters of a
         # runner-expression test_target would narrow it in a shared one.
-        closing_base_refactor = (
-            self.sm.phase == "refactor" and self.sm.depth == 1 and default_test_dir
-        )
+        closing_base_refactor = gates_base and default_test_dir
         # defaultTestDir follows the same contract as test_target itself
         # (run.sh's docstring: "a single path, several space-separated
         # paths/dirs, or a full pytest argument expression") — it is not a
@@ -2808,7 +2946,9 @@ class TDDServer:
 
         own_target_broke = None
         has_extra_regressions = False
-        if closing_base_refactor and result.failed > 0:
+        # Not for a refactor feature: its baseline was green, so every failure
+        # since is the refactor's own.
+        if closing_base_refactor and result.failed > 0 and not refactor_kind:
             # Something in the sweep failed — find out whether it's this
             # cycle's own test or a pre-existing regression elsewhere. After
             # a combined run that takes a second call, made only now that we
@@ -2857,14 +2997,19 @@ class TDDServer:
         # passes must not close a cycle whose own test ran nothing.
         refactor_blocker = None
         if sweeping_given_scope and own_result.passed + own_result.failed == 0:
+            consequence = (
+                "this run doesn't count" if refactor_kind
+                else "the cycle isn't closed"
+            )
             refactor_blocker = (
                 f"The cycle's own test ran no tests (target {test_target}) — "
-                "the cycle isn't closed. Fix the test target and rerun."
+                f"{consequence}. Fix the test target and rerun."
             )
             if result.failed > 0:
+                labelled = "" if refactor_kind else "the REGRESSION: entries in "
                 refactor_blocker += (
-                    " The regression scope also failed — see the REGRESSION: "
-                    "entries in failures."
+                    " The regression scope also failed — see "
+                    f"{labelled}failures."
                 )
 
         self.sm.record_test_result(
@@ -2875,6 +3020,8 @@ class TDDServer:
             raw_output=result.raw_output,
             suppress_stub_hint=self._failing_tests_drive_mocks(capped_failures),
             refactor_blocker=refactor_blocker,
+            scope=default_test_dir.strip() if closing_base_refactor else "skip",
+            worktree=self._tested_snapshot() if refactor_kind else None,
         )
         recreate_evidence = (
             {"recreateDb": True, "testTarget": run_targets[0]} if recreate_db else {}
@@ -2912,7 +3059,11 @@ class TDDServer:
             # Replaces the regression messages above, which take it that the
             # own test ran.
             self.sm.set_last_error(refactor_blocker)
-        elif result.passed == 0 and result.failed == 0:
+        elif (
+            result.passed == 0
+            and result.failed == 0
+            and self.sm.phase != "baseline"  # which reports it itself
+        ):
             # The phase stays put, but an empty run must not look like a
             # quiet non-result.
             self.sm.set_last_error(f"No tests ran for target {test_target}")
