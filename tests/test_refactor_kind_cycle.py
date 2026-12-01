@@ -411,6 +411,32 @@ def test_committing_what_the_last_run_tested_is_not_a_change(tmp_path):
     assert _call(server, "complete_feature")["ok"] is True
 
 
+@pytest.mark.parametrize(
+    "changed", ["module.py", "new.py", None], ids=["edited", "added", "unchanged"]
+)
+def test_the_repositorys_first_commit_is_compared_with_what_was_tested(
+    tmp_path, changed
+):
+    (tmp_path / ".gitignore").write_text(
+        "fake_adapter.py\nreply.json\ntargets.log\n"
+    )
+    (tmp_path / "module.py").write_text("A = 1\n")
+    server = _server(tmp_path)
+    _git(tmp_path, "init", "-q")  # no commit yet, so no HEAD
+    _start(server, kind="refactor")
+    _call(server, "run_tests")
+    if changed:
+        (tmp_path / changed).write_text("A = 20\n")
+    _commit_all(tmp_path)
+
+    completed = _call(server, "complete_feature")
+
+    if changed:
+        assert f"since that run: {changed}." in completed["error"]
+    else:
+        assert completed["ok"] is True
+
+
 def test_a_refactor_feature_gets_no_undeclared_file_warnings(tmp_path):
     server = _refactoring_in_git(tmp_path)
     (tmp_path / "module.py").write_text("A = 2\n")

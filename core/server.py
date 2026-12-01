@@ -1427,11 +1427,15 @@ class TDDServer:
         then = snapshot.get("files") or {}
         candidates = set(then) | set(now["files"])
         old, new = snapshot.get("head"), now["head"]
-        if old and new and old != new:
-            committed = self._git_output(
-                "diff", "--name-only", "-z", "--no-renames", "--relative",
-                old, new,
+        if new and old != new:
+            # With no commit at the time of the run, everything the first one
+            # holds may be new.
+            listing = (
+                ("diff", "--name-only", "-z", "--no-renames", "--relative", old)
+                if old
+                else ("ls-tree", "-r", "--name-only", "-z")
             )
+            committed = self._git_output(*listing, new)
             candidates.update(
                 path
                 for path in (committed or "").split("\0")
