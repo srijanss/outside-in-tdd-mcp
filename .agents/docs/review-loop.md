@@ -54,8 +54,9 @@ the human.
 
 ## Limits
 
-At most 3 rounds (the server escalates at the cap). Never call
-`approve_plan`. Never edit the findings or rounds files directly.
+At most 3 rounds, or `reviewers.maxRounds` from `.tdd-config.json` when set
+(the server escalates at the cap). Never call `approve_plan`. Never edit the
+findings or rounds files directly.
 
 ## Review categories
 

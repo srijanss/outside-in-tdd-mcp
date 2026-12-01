@@ -80,6 +80,32 @@ def test_load_config_raises_when_test_name_pattern_is_not_a_valid_regex(tmp_path
         server.load_config(config_path)
 
 
+@pytest.mark.parametrize("value", [0, 11, -1, "2", 2.0, True, None])
+def test_load_config_raises_when_max_rounds_is_not_an_integer_from_1_to_10(
+    tmp_path, value
+):
+    config_path = write_config(
+        tmp_path,
+        {
+            "adapterPath": "adapters/pytest-adapter/run.sh",
+            "reviewers": {"maxRounds": value},
+        },
+    )
+
+    with pytest.raises(server.ConfigError, match=r"reviewers\.maxRounds"):
+        server.load_config(config_path)
+
+
+@pytest.mark.parametrize("reviewers", [{"maxRounds": 1}, {"maxRounds": 10}, {}, None])
+def test_load_config_accepts_max_rounds_from_1_to_10_or_unset(tmp_path, reviewers):
+    config_path = write_config(
+        tmp_path,
+        {"adapterPath": "adapters/pytest-adapter/run.sh", "reviewers": reviewers},
+    )
+
+    assert server.load_config(config_path)["reviewers"] == reviewers
+
+
 def test_load_config_returns_config_when_valid(tmp_path):
     config_path = write_config(
         tmp_path,

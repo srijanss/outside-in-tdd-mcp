@@ -6,7 +6,7 @@ from pathlib import Path
 
 from core.claude_output import ClaudeReviewError, parse_claude_output
 from core.pi_events import PiReviewError, parse_pi_events
-from core.review_decision import decide
+from core.review_decision import MAX_ROUNDS, decide
 from core.review_findings import list_review_findings, record_review_finding
 from core.review_findings_parser import CATEGORIES, FindingsParseError, parse_findings
 from core.review_prompt import build_review_prompt
@@ -213,11 +213,16 @@ class ReviewManager:
                 path=self.rounds_path,
             )
             live = list_review_findings(scope, path=self.findings_path)
+        reviewers = (self.config or {}).get("reviewers") or {}
         return {
             "status": "done",
             "scope": scope,
             "findings": tagged,
-            **decide(round_entry["round"], live),
+            **decide(
+                round_entry["round"],
+                live,
+                max_rounds=reviewers.get("maxRounds", MAX_ROUNDS),
+            ),
         }
 
     def _review_with_retry(self, command) -> list[dict]:

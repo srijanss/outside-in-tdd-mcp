@@ -887,6 +887,7 @@ def load_config(config_path: str) -> dict[str, Any]:
     _require_string(config, "testWorkingDir", config_path, required=False)
     for field in ("adapterTimeoutSeconds", "maxAdapterTimeoutSeconds"):
         _require_positive_int(config, field, config_path)
+    _require_max_rounds_in_range(config, config_path)
     if (
         "regressionScopeDefault" in config
         and config["regressionScopeDefault"] not in REGRESSION_SCOPE_DEFAULTS
@@ -936,6 +937,21 @@ def _require_positive_int(
         raise ConfigError(
             f"'{config_path}' field '{field}' must be a positive integer "
             f"(seconds), got {value!r}."
+        )
+
+
+def _require_max_rounds_in_range(
+    config: dict[str, Any], config_path: str
+) -> None:
+    reviewers = config.get("reviewers")
+    if not isinstance(reviewers, dict) or "maxRounds" not in reviewers:
+        return
+    value = reviewers["maxRounds"]
+    # type() rather than isinstance: bool is an int subclass.
+    if type(value) is not int or not 1 <= value <= 10:
+        raise ConfigError(
+            f"'{config_path}' field 'reviewers.maxRounds' must be an integer "
+            f"from 1 to 10, got {value!r}."
         )
 
 

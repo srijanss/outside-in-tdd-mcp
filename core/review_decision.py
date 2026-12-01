@@ -2,7 +2,9 @@ BLOCKING_SEVERITIES = ("medium", "high", "critical")
 MAX_ROUNDS = 3
 
 
-def decide(round_number: int, findings: list[dict]) -> dict:
+def decide(
+    round_number: int, findings: list[dict], max_rounds: int = MAX_ROUNDS
+) -> dict:
     blocking = [
         f
         for f in findings
@@ -17,9 +19,10 @@ def decide(round_number: int, findings: list[dict]) -> dict:
             "decision": "escalate",
             "reason": f"finding(s) rejected twice came back: {ids}",
         }
-    if round_number >= MAX_ROUNDS:
+    if round_number >= max_rounds:
+        rounds = "round" if max_rounds == 1 else "rounds"
         return {
             "decision": "escalate",
-            "reason": f"{MAX_ROUNDS} rounds done and blocking findings are still open",
+            "reason": f"{max_rounds} {rounds} done and blocking findings are still open",
         }
     return {"decision": "continue"}

@@ -29,6 +29,21 @@ def test_escalate_when_the_round_cap_is_hit_with_blocking_findings_still_open():
     assert decide(3, [finding(severity="low")])["decision"] == "done"
 
 
+def test_escalate_at_a_configured_round_limit():
+    findings = [finding(severity="medium")]
+
+    assert decide(2, findings, max_rounds=2)["decision"] == "escalate"
+    assert decide(2, findings)["decision"] == "continue"
+
+
+def test_escalation_reason_names_the_configured_round_limit():
+    result = decide(5, [finding(severity="high")], max_rounds=5)
+
+    assert result["reason"] == "5 rounds done and blocking findings are still open"
+    assert decide(4, [finding()], max_rounds=5)["decision"] == "continue"
+    assert decide(1, [finding()], max_rounds=1)["reason"].startswith("1 round done")
+
+
 def test_escalate_when_a_blocking_finding_rejected_twice_comes_back():
     comeback = finding("again", severity="medium", rejectedCount=2)
 

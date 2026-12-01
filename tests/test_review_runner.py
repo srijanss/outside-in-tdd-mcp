@@ -297,6 +297,25 @@ def test_a_completed_review_is_recorded_as_a_round_but_a_failed_one_is_not(repo)
     assert round_one["findings"] == ok["findings"]
 
 
+def test_the_configured_max_rounds_escalates_the_review_at_that_round(repo):
+    first = commit(repo, "a.py")
+    commit(repo, "b.py")
+    runner = counting_runner(findings_reply(FINDING), findings_reply())
+    manager = make_manager(repo, runner, config={"reviewers": {"maxRounds": 2}})
+
+    def review():
+        review_id = manager.start(f"{first}..HEAD")
+        return manager.await_result(review_id, timeout=10)
+
+    round_one = review()
+    commit(repo, "c.py")
+    round_two = review()
+
+    assert round_one["decision"] == "continue"
+    assert round_two["decision"] == "escalate"
+    assert "2 rounds" in round_two["reason"]
+
+
 def test_a_review_for_some_categories_asks_for_and_keeps_only_those(repo):
     first = commit(repo, "a.py")
     commit(repo, "b.py")

@@ -370,6 +370,7 @@ adapter — `core/` has none. Only `adapterPath` is required.
 | `reviewers.default` | no | Defaults for `start_review`: `{"reviewer": "pi" \| "claude", "model": "...", "thinking": "off\|minimal\|low\|medium\|high\|xhigh\|max"}`. Resolution order is the per-call argument, then this, then the reviewer tool's own default. |
 | `reviewers.allowedModels` | no | If set, `start_review` rejects any model not in this list. |
 | `reviewers.fallbackModels` | no | Models to try, in order, when the reviewer reports a quota, rate-limit, billing or model-access error (same reviewer and thinking). Local failures (a missing binary, file permissions, disk space or disk quota, timeouts) are not retried on another model, even when the reviewer process reports them. Models outside `allowedModels`, and the one that just failed, are skipped. Other failures are not retried. The round and findings record the model that actually reviewed; if every model fails, the error lists each attempt. Without it, such a review fails as before. Must be a list of non-empty model names; anything else is refused when the review starts. |
+| `reviewers.maxRounds` | no | Review round limit (integer 1–10, default 3): at that round, open medium-or-higher findings make `await_review` return `escalate`. Any other value is rejected at config load. |
 
 Built-in `testNamePattern` defaults, chosen by the `adapter` label (shown
 JSON-escaped, so you can paste one into `.tdd-config.json` as a starting
@@ -417,8 +418,9 @@ the server running the reviewer and tracking the rounds. Used by the
   was started). Returns `pending`, `failed` (with the
   error — never treat it as "no findings"), or `done` with the findings and
   a `decision`: `done` (no open medium-or-higher findings), `continue`, or
-  `escalate` (3 rounds hit with blocking findings still open, or a finding
-  rejected twice came back — a human decides).
+  `escalate` (the round limit — `reviewers.maxRounds`, default 3 — hit with
+  blocking findings still open, or a finding rejected twice came back — a
+  human decides).
 - Calling `start_review` again with the **same** `<sha>..HEAD` is the next
   round: it reviews only commits since the previous round, passes the
   reviewer a ledger of earlier findings (fixed / rejected / deferred / open)
