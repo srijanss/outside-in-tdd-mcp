@@ -107,7 +107,7 @@ VALUE_OPTIONS = frozenset(
         "-p", "--package", "--exclude", "--test", "--bin", "--example", "--bench",
         "--features", "-F", "--target", "--target-dir", "--manifest-path",
         "--config", "--profile", "--jobs", "-j", "--color", "--message-format",
-        "--lockfile-path", "-Z",
+        "--lockfile-path", "-Z", "-C", "--artifact-dir", "--out-dir",
     }
 )
 

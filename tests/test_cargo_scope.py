@@ -309,6 +309,14 @@ def test_a_test_file_in_an_excluded_package_still_gets_its_own_call(tmp_path):
     assert calls == ["test --workspace --exclude b"]
 
 
+def test_a_test_file_call_keeps_the_value_of_every_cargo_value_option(tmp_path):
+    shared = "-Z unstable-options -C . --artifact-dir out --out-dir old"
+
+    _, calls = run_target(tmp_path, f"crates/a/tests/t.rs -p b {shared}")
+
+    assert calls == [f"test -p a --test t {shared}", f"test -p b {shared}"]
+
+
 def test_an_exclude_pattern_matching_the_package_keeps_the_test_file_call(tmp_path):
     for excluded in ("--exclude 'a*'", "--exclude='[ab]'", "--exclude '?'"):
         _, calls = run_target(tmp_path, f"crates/a/tests/t.rs --workspace {excluded}")
