@@ -242,7 +242,11 @@ TOOLS = [
             "a timeout error carries retryTimeoutSeconds to retry with, or a "
             "hint when already at the cap. Adds driftWarning (also on run_tests and "
             "return_to_parent) when files "
-            "outside the declared test/target files changed (git repos only)."
+            "outside the declared test/target files changed (git repos only). "
+            "With no active feature it runs a check: regressionScope names "
+            "what to run, the reply has mode: \"check\" with testResult "
+            "(counts, failures, output), and nothing is recorded or changed; "
+            "advance is ignored."
         ),
         inputSchema={
             "type": "object",
@@ -277,7 +281,10 @@ TOOLS = [
                     "items": {"type": "string"},
                     "description": (
                         "Scope for the closing-REFACTOR regression sweep, "
-                        "used instead of defaultTestDir (usually "
+                        "or what a check with no active feature runs "
+                        "(required for a check; \"skip\" is refused there). "
+                        "In a sweep it is used instead of defaultTestDir "
+                        "(usually "
                         "suggestedScope, changedScope or fullSuiteScope from "
                         "the needsRegressionScopeConfirmation response): a "
                         "string of space-separated paths (it may carry the "
@@ -621,6 +628,10 @@ MAX_FAILURE_MESSAGE_CHARS = 500
 # held to the same.
 MAX_RAW_OUTPUT_CHARS = 3000
 FILE_EXTENSION = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,4}$")
+NO_RECREATE_DB_ARGS_ERROR = (
+    "recreateDb requires 'recreateDbArgs' to be set in .tdd-config.json "
+    "(e.g. \"--create-db\"); this adapter has no default for this project."
+)
 
 
 def _scope_text(scope: Any) -> str:
@@ -1882,6 +1893,15 @@ class TDDServer:
         # overwriting each other's update.
         with self._state_lock():
             self._read_state()
+            if name == "run_tests" and self.sm.phase is None:
+                # A check changes nothing, so no state is saved after it.
+                return self._text(
+                    self._run_check(
+                        arguments.get("regressionScope"),
+                        recreate_db=bool(arguments.get("recreateDb")),
+                        timeout_seconds=arguments.get("timeoutSeconds"),
+                    )
+                )
             try:
                 return self._call_tool(name, arguments)
             finally:
@@ -2476,11 +2496,15 @@ class TDDServer:
             **scopes,
         }
 
-    def _adapter_test_dir(self, config: dict[str, Any]) -> str | None:
+    def _adapter_test_dir(
+        self, config: dict[str, Any], target: str | None = None
+    ) -> str | None:
+        """target stands in for the cycle's own test target, which a check
+        doesn't have."""
         return _test_working_dir(
             config,
             self.project_root,
-            [self.sm.test_file, config.get("defaultTestDir")],
+            [target or self.sm.test_file, config.get("defaultTestDir")],
         )
 
     def _in_adapter_form(
@@ -2522,15 +2546,113 @@ class TDDServer:
             return _covers_full_suite(scope, default_test_dir, self.project_root)
         return answer
 
+    def _missing_scope_path_message(
+        self, missing_path: str, test_dir: str | None
+    ) -> str:
+        relative_to = self.project_root
+        if test_dir:
+            relative_to += f" (or {os.path.join(self.project_root, test_dir)})"
+        return (
+            f"regressionScope path '{missing_path}' not found; paths are "
+            f"relative to {relative_to}"
+        )
+
+    def _recreate_db_args(self, config: dict[str, Any]) -> str:
+        """What recreateDb prepends to a target: recreateDbArgs, else the
+        adapter's own default; empty when there is neither."""
+        return (config.get("recreateDbArgs") or "").strip() or (
+            default_recreate_db_args(config["adapterPath"], self.project_root)
+        )
+
+    def _run_check(
+        self,
+        scope: str | list[str] | None,
+        recreate_db: bool = False,
+        timeout_seconds: Any = None,
+    ) -> dict[str, Any]:
+        """run_tests with no active feature: run scope through the adapter
+        and report it, without recording anything."""
+        if scope is not None:
+            try:
+                scope = _scope_text(scope)
+            except ValueError as exc:
+                return {"error": str(exc)}
+        if scope is None or scope.strip() in ("", "skip"):
+            return {
+                "error": (
+                    "No active feature, so run_tests runs a check and needs a "
+                    "regressionScope naming what to run (not \"skip\")."
+                )
+            }
+        try:
+            shlex.split(scope)
+        except ValueError as exc:
+            return {"error": f"regressionScope is malformed: {exc}"}
+        config, error = self._try_load_config()
+        if error:
+            return {"error": error}
+        default_test_dir = config.get("defaultTestDir", "").strip()
+        missing_path = None
+        # The configured expression is what the adapter already takes.
+        if scope.strip() != default_test_dir:
+            test_dir = self._adapter_test_dir(config, scope)
+            scope, missing_path = _resolve_scope_paths(
+                scope, self.project_root, test_dir, ""
+            )
+        if (
+            default_test_dir
+            and config.get("regressionScopeDefault") == "changed"
+            and self._scope_covers_suite(config, scope, default_test_dir)
+        ):
+            return {
+                "error": (
+                    "regressionScopeDefault is \"changed\": the full suite "
+                    "runs at the orchestrator's gate, not here. Re-call "
+                    "run_tests with a narrower regressionScope."
+                )
+            }
+        if missing_path is not None:
+            return {
+                "error": self._missing_scope_path_message(missing_path, test_dir)
+            }
+        recreate_evidence = {}
+        if recreate_db:
+            recreate_db_args = self._recreate_db_args(config)
+            if not recreate_db_args:
+                return {"error": NO_RECREATE_DB_ARGS_ERROR}
+            scope = f"{recreate_db_args} {scope}"
+            recreate_evidence = {"recreateDb": True, "testTarget": scope}
+        clamp_note = timeout_note(config, timeout_seconds)
+        try:
+            result = run_adapter(
+                config["adapterPath"],
+                scope,
+                self.project_root,
+                timeout_s=resolve_adapter_timeout(
+                    config, requested=timeout_seconds
+                ),
+            )
+        except AdapterError as exc:
+            return {**_adapter_failure(exc, config), **clamp_note}
+        return {
+            "mode": "check",
+            **recreate_evidence,
+            **clamp_note,
+            "testResult": {
+                "passed": result.passed,
+                "failed": result.failed,
+                "durationMs": result.duration_ms,
+                "failures": _cap_failures(result.failures),
+                "output": result.raw_output[-MAX_RAW_OUTPUT_CHARS:],
+            },
+        }
+
     def _run_tests(
         self,
         regression_scope: str | list[str] | None = None,
         recreate_db: bool = False,
         timeout_seconds: Any = None,
     ) -> dict[str, Any]:
-        if self.sm.phase is None:
-            return {"error": "No active feature. Call init_feature() first."}
-
         config, error = self._try_load_config()
         if error:
             return {"error": error}
@@ -2602,19 +2724,14 @@ class TDDServer:
                 **self.sm.status(),
             }
         if missing_path is not None:
-            relative_to = self.project_root
-            if test_dir:
-                relative_to += f" (or {os.path.join(self.project_root, test_dir)})"
             suggested = (
                 self._regression_scopes(config, default_test_dir)["suggestedScope"]
                 if default_test_dir
                 else "skip"
             )
+            message = self._missing_scope_path_message(missing_path, test_dir)
             return {
-                "error": (
-                    f"regressionScope path '{missing_path}' not found; paths "
-                    f"are relative to {relative_to}; suggestedScope: {suggested}"
-                ),
+                "error": f"{message}; suggestedScope: {suggested}",
                 **self.sm.status(),
             }
         if regression_scope == "skip":
@@ -2657,19 +2774,9 @@ class TDDServer:
         else:
             run_targets = [test_target]
         if recreate_db:
-            recreate_db_args = (config.get("recreateDbArgs") or "").strip()
+            recreate_db_args = self._recreate_db_args(config)
             if not recreate_db_args:
-                recreate_db_args = default_recreate_db_args(
-                    adapter_path, self.project_root
-                )
-            if not recreate_db_args:
-                return {
-                    "error": (
-                        "recreateDb requires 'recreateDbArgs' to be set in "
-                        ".tdd-config.json (e.g. \"--create-db\"); this "
-                        "adapter has no default for this project."
-                    )
-                }
+                return {"error": NO_RECREATE_DB_ARGS_ERROR}
             run_targets = [f"{recreate_db_args} {t}" for t in run_targets]
 
         clamp_note = timeout_note(config, timeout_seconds)

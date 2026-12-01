@@ -8,7 +8,7 @@ set -euo pipefail
 input="$(cat)"
 cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
 
-# An orq gate-fix session (ORQ_GATE_FIX=1) has no TDD feature, so run_tests() is not open to it: it may
+# An orq gate-fix session (ORQ_GATE_FIX=1) has one exception to the block: it may
 # re-run the tests the gate log names as failing, one crate at a time, as the single command
 # `cargo nextest run -p <crate> [<filter or option>...]`. Plain words only (no shell separators,
 # substitutions, quotes or redirections), and never a whole-workspace run: the gate does that.
@@ -46,7 +46,7 @@ if printf '%s' "$normalized" | grep -Eiq "$pattern"; then
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: "Direct test-runner invocations are blocked in this project — call the outside-in-tdd MCP server'\''s run_tests() tool instead. It runs the suite through the configured adapter (.tdd-config.json) and advances TDD phase state; a raw pytest/vitest/npm test/cargo test/etc. call bypasses both."
+      permissionDecisionReason: "Direct test-runner invocations are blocked in this project — use run_tests(regressionScope=...) — it works with or without an open feature. It is the outside-in-tdd MCP server'\''s tool: it runs tests through the configured adapter (.tdd-config.json) and, in a feature, advances TDD phase state; a raw pytest/vitest/npm test/cargo test/etc. call bypasses both."
     }
   }'
 else
