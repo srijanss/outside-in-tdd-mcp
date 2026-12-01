@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 
@@ -130,21 +131,33 @@ def _cargo_options(tokens: list[str]) -> Iterator[tuple[str, str, list[str]]]:
 
 
 # Options choosing which packages and which targets ``cargo test`` runs.
-SELECTORS = frozenset(
-    {
-        "-p", "--package", "--workspace", "--all", "--exclude", "--lib",
-        "--bins", "--bin", "--tests", "--test", "--examples", "--example",
-        "--benches", "--bench", "--all-targets", "--doc",
-    }
+PACKAGE_SELECTORS = frozenset(
+    {"-p", "--package", "--workspace", "--all", "--exclude"}
 )
+SELECTORS = PACKAGE_SELECTORS | {
+    "--lib", "--bins", "--bin", "--tests", "--test", "--examples", "--example",
+    "--benches", "--bench", "--all-targets", "--doc",
+}
+
+
+def _targets_include(options: list[tuple[str, str, list[str]]], test: str) -> bool:
+    """Whether the targets ``options`` select include integration test ``test``
+    (all of a package's targets do when none is selected)."""
+    chosen = [(option, value) for option, value, _ in options if option in SELECTORS]
+    targets = [pair for pair in chosen if pair[0] not in PACKAGE_SELECTORS]
+    return not targets or any(
+        option in ("--tests", "--all-targets")
+        or (option == "--test" and fnmatchcase(test, value))
+        for option, value in targets
+    )
 
 
 def _uncovered(
     path_calls: list[list[str]], rest: list[str]
 ) -> list[list[str]] | None:
-    """The path calls whose package ``rest`` doesn't select (a selected
-    package's suite already runs its test files), or None when ``rest`` has no
-    package selector at all.
+    """The path calls ``rest``'s own call doesn't run — their package isn't
+    selected or their test binary isn't among the selected targets — or None
+    when ``rest`` has no package selector at all.
 
     Each keeps ``rest``'s other options (features, profile, target, ...), but
     not its selectors or test-name filters.
@@ -156,13 +169,18 @@ def _uncovered(
         for option, value, _ in options
         if option in ("-p", "--package")
     }
-    if any(option in ("--workspace", "--all") for option, _, _ in options):
-        excluded = {value for option, value, _ in options if option == "--exclude"}
-        uncovered = [call for call in path_calls if call[1] in excluded]
-    elif selected:
-        uncovered = [call for call in path_calls if call[1] not in selected]
-    else:
+    whole_workspace = any(
+        option in ("--workspace", "--all") for option, _, _ in options
+    )
+    if not whole_workspace and not selected:
         return None
+    excluded = {value for option, value, _ in options if option == "--exclude"}
+    uncovered = [
+        call
+        for call in path_calls
+        if (call[1] in excluded if whole_workspace else call[1] not in selected)
+        or not _targets_include(options, call[3])
+    ]
     shared = [
         token
         for option, _, written in options

@@ -347,3 +347,23 @@ def test_a_test_file_call_keeps_the_options_that_do_not_select_what_runs(tmp_pat
     assert calls == [f"test -p a --test t {shared}", f"test {selecting} {shared}"]
     _, calls = run_target(tmp_path, "crates/a/tests/t.rs --workspace --exclude a -r")
     assert calls == ["test -p a --test t -r", "test --workspace --exclude a -r"]
+
+
+def test_a_selected_package_covers_a_test_file_only_if_its_targets_include_it(tmp_path):
+    for packages in ("-p a", "--workspace"):
+        for targets in (
+            "--lib", "--bins", "--bin tool", "--examples", "--example demo",
+            "--benches", "--bench speed", "--doc", "--test other", "--test=other",
+        ):
+            suite = f"{packages} {targets}"
+            _, calls = run_target(tmp_path, f"crates/a/tests/t.rs {suite}")
+
+            assert calls == ["test -p a --test t", f"test {suite}"], suite
+        for targets in (
+            "--tests", "--all-targets", "--lib --tests", "--test t", "--test=t",
+            "--test other --test t", "--test t*",
+        ):
+            suite = f"{packages} {targets}"
+            _, calls = run_target(tmp_path, f"crates/a/tests/t.rs {suite}")
+
+            assert calls == [f"test {suite}"], suite
