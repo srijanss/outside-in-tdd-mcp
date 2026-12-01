@@ -422,7 +422,11 @@ class TDDStateMachine:
         failures: list | None = None,
         raw_output: str = "",
         suppress_stub_hint: bool = False,
+        refactor_blocker: str | None = None,
     ) -> str:
+        """Records the run and advances the phase on its counts.
+        refactor_blocker, when given, is why this run can't close a REFACTOR
+        whatever the counts say; it becomes last_error."""
         self._require_feature()
         level = self.stack[-1]
         level.last_result = TestResult(
@@ -469,7 +473,10 @@ class TDDStateMachine:
                 level.phase = "implement"
 
         elif level.phase == "refactor":
-            if failed > 0:
+            if refactor_blocker:
+                level.last_error = refactor_blocker
+                # stay REFACTOR
+            elif failed > 0:
                 level.last_error = "Refactor broke the tests."
                 # stay REFACTOR
             elif passed > 0:

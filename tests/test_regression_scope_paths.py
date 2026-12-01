@@ -137,6 +137,69 @@ def test_a_target_failure_keeps_its_name_when_the_scope_repeats_it(
     assert payload["lastError"] == "Refactor broke the tests."
 
 
+def test_a_target_that_ran_no_tests_keeps_the_cycle_open_though_the_scope_passed(
+    tmp_path, monkeypatch
+):
+    server = project(tmp_path, test_file=CARGO_TARGET)
+    cycles = server.sm.status()["cycleCount"]
+    recording_adapter(
+        monkeypatch,
+        {
+            CARGO_TARGET: AdapterResult(passed=0, failed=0),
+            "-p orq-cli": AdapterResult(passed=40, failed=0),
+        },
+    )
+
+    payload = call(server, "run_tests", regressionScope="-p orq-cli")
+
+    assert payload["testResult"]["passed"] == 40
+    assert payload["phase"] == "refactor"
+    assert payload["cycleCount"] == cycles
+    assert payload["lastError"] == (
+        f"The cycle's own test ran no tests (target {CARGO_TARGET}) — the "
+        "cycle isn't closed. Fix the test target and rerun."
+    )
+
+
+def test_a_target_that_ran_no_tests_is_reported_as_such_when_the_scope_fails_too(
+    tmp_path, monkeypatch
+):
+    server = project(tmp_path, test_file=CARGO_TARGET)
+    recording_adapter(
+        monkeypatch,
+        {
+            CARGO_TARGET: AdapterResult(passed=0, failed=0),
+            "-p orq-cli": AdapterResult(
+                passed=40, failed=1, failures=[failure("other::breaks")]
+            ),
+        },
+    )
+
+    payload = call(server, "run_tests", regressionScope="-p orq-cli")
+
+    assert payload["testResult"]["failures"] == [failure("REGRESSION: other::breaks")]
+    assert payload["phase"] == "refactor"
+    assert payload["lastError"] == (
+        f"The cycle's own test ran no tests (target {CARGO_TARGET}) — the "
+        "cycle isn't closed. Fix the test target and rerun. The regression "
+        "scope also failed — see the REGRESSION: entries in failures."
+    )
+
+
+def test_a_scope_that_ran_no_tests_still_closes_on_the_targets_passes(
+    tmp_path, monkeypatch
+):
+    server = project(tmp_path, test_file=CARGO_TARGET)
+    recording_adapter(
+        monkeypatch, {"-p orq-cli": AdapterResult(passed=0, failed=0)}
+    )
+
+    payload = call(server, "run_tests", regressionScope="-p orq-cli")
+
+    assert payload["phase"] == "red"
+    assert payload["lastError"] is None
+
+
 @pytest.mark.parametrize(
     "target, scope, kept",
     [

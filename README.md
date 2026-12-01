@@ -478,7 +478,9 @@ the server running the reviewer and tracking the rounds. Used by the
     cycle's test target. Any other scope gets a call of its own after the
     target's, so the target's selectors and filters can't narrow it: counts and
     durations are summed (a test in both is counted twice) and failures only
-    the scope's call reports are prefixed `REGRESSION:`. The
+    the scope's call reports are prefixed `REGRESSION:`. The cycle stays in
+    REFACTOR when the target's own call ran no tests, whatever the scope's call
+    reported. The
     response carries `suggestedScope` and `fullSuiteScope` (the whole
     `defaultTestDir`; under `regressionScopeDefault: "changed"`,
     `fullSuite: "gate"` instead, and a `regressionScope` covering

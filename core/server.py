@@ -2737,6 +2737,20 @@ class TDDServer:
 
         capped_failures = _cap_failures(result.failures)
 
+        # The one exception to advancing on the summed counts: a given scope's
+        # passes must not close a cycle whose own test ran nothing.
+        refactor_blocker = None
+        if sweeping_given_scope and own_result.passed + own_result.failed == 0:
+            refactor_blocker = (
+                f"The cycle's own test ran no tests (target {test_target}) — "
+                "the cycle isn't closed. Fix the test target and rerun."
+            )
+            if result.failed > 0:
+                refactor_blocker += (
+                    " The regression scope also failed — see the REGRESSION: "
+                    "entries in failures."
+                )
+
         self.sm.record_test_result(
             passed=result.passed,
             failed=result.failed,
@@ -2744,6 +2758,7 @@ class TDDServer:
             failures=capped_failures,
             raw_output=result.raw_output,
             suppress_stub_hint=self._failing_tests_drive_mocks(capped_failures),
+            refactor_blocker=refactor_blocker,
         )
         recreate_evidence = (
             {"recreateDb": True, "testTarget": run_targets[0]} if recreate_db else {}
@@ -2777,7 +2792,11 @@ class TDDServer:
                 "refactor) — see the REGRESSION: entries in failures."
             )
 
-        if result.passed == 0 and result.failed == 0:
+        if refactor_blocker:
+            # Replaces the regression messages above, which take it that the
+            # own test ran.
+            self.sm.set_last_error(refactor_blocker)
+        elif result.passed == 0 and result.failed == 0:
             # The phase stays put, but an empty run must not look like a
             # quiet non-result.
             self.sm.set_last_error(f"No tests ran for target {test_target}")

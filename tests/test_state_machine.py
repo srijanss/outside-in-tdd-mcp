@@ -157,6 +157,15 @@ def test_refactor_stays_and_surfaces_error_on_zero_tests_run():
     assert sm.last_error is not None
 
 
+def test_refactor_stays_with_the_blockers_reason_though_tests_passed():
+    sm = make_sm()
+    to_refactor(sm)
+    sm.record_test_result(passed=40, failed=0, refactor_blocker="not yet")
+    assert sm.phase == "refactor"
+    assert sm.cycle_count == 0
+    assert sm.last_error == "not yet"
+
+
 def test_write_test_only_allowed_in_red():
     sm = make_sm()
     sm.write_test("test_x")  # ok in red
