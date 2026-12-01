@@ -2927,6 +2927,9 @@ class TDDServer:
             run_targets = [f"{recreate_db_args} {t}" for t in run_targets]
 
         clamp_note = timeout_note(config, timeout_seconds)
+        # Taken before the adapter loads anything: what a refactor feature's
+        # run is verified against.
+        tested = self._tested_snapshot() if refactor_kind else None
         try:
             timeout_s = resolve_adapter_timeout(config, requested=timeout_seconds)
             results = [
@@ -3011,6 +3014,14 @@ class TDDServer:
                     " The regression scope also failed — see "
                     f"{labelled}failures."
                 )
+        changed = self._files_changed_since(tested) if tested else []
+        # A failing run doesn't count anyway, and says why itself.
+        if changed and not refactor_blocker and result.failed == 0:
+            refactor_blocker = (
+                "These files changed while the tests ran, so this run doesn't "
+                f"count: {', '.join(changed)}. Rerun run_tests() (git-ignore "
+                "any file the tests write themselves)."
+            )
 
         self.sm.record_test_result(
             passed=result.passed,
@@ -3021,7 +3032,7 @@ class TDDServer:
             suppress_stub_hint=self._failing_tests_drive_mocks(capped_failures),
             refactor_blocker=refactor_blocker,
             scope=default_test_dir.strip() if closing_base_refactor else "skip",
-            worktree=self._tested_snapshot() if refactor_kind else None,
+            worktree=tested,
         )
         recreate_evidence = (
             {"recreateDb": True, "testTarget": run_targets[0]} if recreate_db else {}

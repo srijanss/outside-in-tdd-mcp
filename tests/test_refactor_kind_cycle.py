@@ -426,6 +426,36 @@ def test_a_refactor_feature_gets_no_undeclared_file_warnings(tmp_path):
 
 
 @pytest.mark.parametrize("opened", [False, True], ids=["baseline", "refactor"])
+def test_a_run_during_which_a_file_changed_does_not_count(tmp_path, opened):
+    server = _refactoring_in_git(tmp_path)
+    if not opened:
+        _call(server, "reset_feature")
+        _start(server, kind="refactor")
+    adapter = tmp_path / "fake_adapter.py"
+    stable = adapter.read_text()
+    # Green, but the source it loaded is gone by the time it replies.
+    adapter.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, pathlib\n"
+        "(pathlib.Path(__file__).parent / 'module.py').write_text('A = 20\\n')\n"
+        f"print(json.dumps({GREEN!r}))\n"
+    )
+
+    ran = _call(server, "run_tests")
+    refused = _call(server, "complete_feature")
+    adapter.write_text(stable)
+    rerun = _call(server, "run_tests")
+    completed = _call(server, "complete_feature")
+
+    assert ran["phase"] == ("refactor" if opened else "baseline")
+    assert "changed while the tests ran" in ran["lastError"]
+    assert "module.py" in ran["lastError"]
+    assert "error" in refused
+    assert (rerun["phase"], rerun["lastError"]) == ("refactor", None)
+    assert completed["ok"] is True
+
+
+@pytest.mark.parametrize("opened", [False, True], ids=["baseline", "refactor"])
 def test_a_scope_cannot_stand_in_for_a_target_that_ran_nothing(tmp_path, opened):
     server = _scoped_server(tmp_path)
     if opened:
