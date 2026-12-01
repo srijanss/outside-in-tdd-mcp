@@ -2,6 +2,8 @@
 
 import json
 import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -478,6 +480,45 @@ def test_a_run_during_which_a_file_changed_does_not_count(tmp_path, opened):
     assert "module.py" in ran["lastError"]
     assert "error" in refused
     assert (rerun["phase"], rerun["lastError"]) == ("refactor", None)
+    assert completed["ok"] is True
+
+
+def test_an_edit_from_outside_while_the_adapter_waits_needs_a_stable_rerun(
+    tmp_path, tmp_path_factory
+):
+    server = _refactoring_in_git(tmp_path)
+    # Outside the repository, so the signals aren't changes themselves.
+    signals = tmp_path_factory.mktemp("signals")
+    loaded, go = signals / "loaded", signals / "go"
+    # Loads the source, says so, and replies only once told to.
+    (tmp_path / "fake_adapter.py").write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, pathlib, time\n"
+        "(pathlib.Path(__file__).parent / 'module.py').read_text()\n"
+        f"pathlib.Path({str(loaded)!r}).touch()\n"
+        "deadline = time.monotonic() + 30\n"
+        f"while not pathlib.Path({str(go)!r}).exists():\n"
+        "    assert time.monotonic() < deadline\n"
+        "    time.sleep(0.01)\n"
+        f"print(json.dumps({GREEN!r}))\n"
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(_call, server, "run_tests")
+        deadline = time.monotonic() + 30
+        while not loaded.exists() and not running.done():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        (tmp_path / "module.py").write_text("A = 20\n")
+        go.touch()
+        ran = running.result(timeout=60)
+    refused = _call(server, "complete_feature")
+    _call(server, "run_tests")
+    completed = _call(server, "complete_feature")
+
+    assert "changed while the tests ran" in ran["lastError"]
+    assert "module.py" in ran["lastError"]
+    assert "after the last code change" in refused["error"]
     assert completed["ok"] is True
 
 
