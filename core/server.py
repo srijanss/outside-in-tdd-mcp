@@ -2581,17 +2581,18 @@ class TDDServer:
                 scope = _scope_text(scope)
             except ValueError as exc:
                 return {"error": str(exc)}
-        if scope is None or scope.strip() in ("", "skip"):
+        try:
+            tokens = shlex.split(scope or "")
+        except ValueError as exc:
+            return {"error": f"regressionScope is malformed: {exc}"}
+        # Quoting alone ("''") names nothing either.
+        if not any(t.strip() for t in tokens) or scope.strip() == "skip":
             return {
                 "error": (
                     "No active feature, so run_tests runs a check and needs a "
                     "regressionScope naming what to run (not \"skip\")."
                 )
             }
-        try:
-            shlex.split(scope)
-        except ValueError as exc:
-            return {"error": f"regressionScope is malformed: {exc}"}
         config, error = self._try_load_config()
         if error:
             return {"error": error}

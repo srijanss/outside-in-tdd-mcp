@@ -64,6 +64,9 @@ def test_a_check_runs_the_scope_and_leaves_the_state_file_untouched(tmp_path):
         {"regressionScope": ""},
         {"regressionScope": "   "},
         {"regressionScope": "skip"},
+        # Quoting alone: the runner would get only empty arguments.
+        {"regressionScope": "''"},
+        {"regressionScope": '"" "  "'},
     ],
 )
 def test_a_check_without_a_scope_is_refused_before_any_run(tmp_path, arguments):
