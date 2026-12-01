@@ -1,3 +1,7 @@
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from core.adapter_contract import scope_for_changed_files
@@ -208,3 +212,123 @@ def test_changed_mode_keeps_null_for_global_files_and_skips_docs_only(tmp_path):
     assert scope(tmp_path, "Cargo.lock") is None
     assert scope(tmp_path, "README.md", "docs/guide.rst", mode="changed") == "skip"
     assert scope(tmp_path, "README.md") is None
+
+
+# Records each call's arguments as one line, then answers per call: a --test
+# run and a suite run report different counts so their sums can be told apart.
+SPLIT_FAKE_CARGO = """#!/bin/sh
+printf '%s\\n' "$*" >> "$ARGS_FILE"
+case "$*" in
+  *--test*)
+    echo '---- one_binary stdout ----'
+    echo 'binary boom'
+    echo 'test result: FAILED. 2 passed; 1 failed; 0 ignored;'
+    exit 101 ;;
+  *)
+    echo 'test result: ok. 4 passed; 0 failed; 0 ignored;' ;;
+esac
+"""
+
+
+def run_target(root, target, fake=SPLIT_FAKE_CARGO):
+    """The adapter's result for ``target`` and the cargo calls it made."""
+    write(
+        root,
+        {
+            **DEPENDENT_WORKSPACE,
+            "crates/a/tests/t.rs": "",
+            "fake-cargo": fake,
+        },
+    )
+    (root / "fake-cargo").chmod(0o755)
+    calls = root / "calls.txt"
+    calls.unlink(missing_ok=True)
+    proc = subprocess.run(
+        [sys.executable, CARGO_ADAPTER, target, str(root)],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CARGO": str(root / "fake-cargo"), "ARGS_FILE": str(calls)},
+    )
+    made = calls.read_text().splitlines() if calls.exists() else []
+    return json.loads(proc.stdout), made
+
+
+def test_a_test_file_outside_the_selected_packages_runs_in_its_own_call(tmp_path):
+    result, calls = run_target(tmp_path, "crates/a/tests/t.rs -p b")
+
+    assert calls == ["test -p a --test t", "test -p b"]
+    assert (result["passed"], result["failed"]) == (6, 1)
+    assert result["failures"] == [{"name": "one_binary", "message": result["failures"][0]["message"]}]
+    assert "binary boom" in result["failures"][0]["message"]
+    assert "4 passed" not in result["failures"][0]["message"]
+    assert "2 passed" in result["raw_output"] and "4 passed" in result["raw_output"]
+
+
+def test_a_later_call_that_fails_without_a_summary_is_a_cargo_failure(tmp_path):
+    fake = """#!/bin/sh
+printf '%s\\n' "$*" >> "$ARGS_FILE"
+case "$*" in
+  *--test*) echo 'test result: ok. 2 passed; 0 failed; 0 ignored;' ;;
+  *) echo 'error: could not compile b' >&2; exit 101 ;;
+esac
+"""
+    result, calls = run_target(tmp_path, "crates/a/tests/t.rs -p b", fake)
+
+    assert len(calls) == 2
+    assert (result["passed"], result["failed"]) == (2, 1)
+    assert result["failures"] == [
+        {"name": "cargo", "message": "error: could not compile b\n"}
+    ]
+
+
+def test_a_test_file_in_a_selected_package_gets_no_call_of_its_own(tmp_path):
+    for target, expected in (
+        ("crates/a/tests/t.rs -p a -p b", "test -p a -p b"),
+        # No package selector besides the path: one call, as written.
+        ("crates/a/tests/t.rs", "test -p a --test t"),
+        ("crates/a/tests/t.rs some_test", "test -p a --test t some_test"),
+    ):
+        _, calls = run_target(tmp_path, target)
+
+        assert calls == [expected], target
+
+
+def test_a_workspace_selector_runs_every_test_file_in_the_suite_call(tmp_path):
+    for selector in ("--workspace", "--all"):
+        _, calls = run_target(tmp_path, f"crates/a/tests/t.rs {selector}")
+
+        assert calls == [f"test {selector}"], selector
+
+
+def test_a_test_file_in_an_excluded_package_still_gets_its_own_call(tmp_path):
+    for excluded in ("--exclude a", "--exclude=a"):
+        _, calls = run_target(tmp_path, f"crates/a/tests/t.rs --workspace {excluded}")
+
+        assert calls == ["test -p a --test t", f"test --workspace {excluded}"], excluded
+    _, calls = run_target(tmp_path, "crates/a/tests/t.rs --workspace --exclude b")
+    assert calls == ["test --workspace --exclude b"]
+
+
+def test_every_spelling_of_a_package_selector_is_recognised(tmp_path):
+    for selector in ("-p b", "-pb", "-p=b", "--package b", "--package=b"):
+        _, calls = run_target(tmp_path, f"crates/a/tests/t.rs {selector}")
+
+        assert calls == ["test -p a --test t", f"test {selector}"], selector
+    for selector in ("-pa", "-p=a", "--package a", "--package=a", "-p a@0.1.0"):
+        _, calls = run_target(tmp_path, f"crates/a/tests/t.rs {selector}")
+
+        assert calls == [f"test {selector}"], selector
+    # A value of another option is not a selector.
+    _, calls = run_target(tmp_path, "crates/a/tests/t.rs --config --all")
+    assert calls == ["test -p a --test t --config --all"]
+
+
+def test_harness_args_apply_to_every_call_and_never_select_packages(tmp_path):
+    _, calls = run_target(tmp_path, "crates/a/tests/t.rs -p b -- --test-threads 1")
+
+    assert calls == [
+        "test -p a --test t -- --test-threads 1",
+        "test -p b -- --test-threads 1",
+    ]
+    _, calls = run_target(tmp_path, "crates/a/tests/t.rs -- --skip -p")
+    assert calls == ["test -p a --test t -- --skip -p"]

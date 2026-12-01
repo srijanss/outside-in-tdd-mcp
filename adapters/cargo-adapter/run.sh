@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 
@@ -110,25 +111,76 @@ VALUE_OPTIONS = frozenset(
 )
 
 
-def _translate_target(tokens: list[str], project_root: str) -> list[str]:
+def _cargo_options(tokens: list[str]) -> Iterator[tuple[str, str]]:
+    """(option, value) for each of cargo's own tokens (none after ``--``);
+    the value is empty for a token that takes none."""
+    remaining = iter(tokens)
+    for token in remaining:
+        if token in VALUE_OPTIONS:
+            yield token, next(remaining, "")
+        elif token.startswith("--"):
+            option, _, value = token.partition("=")
+            yield option, value
+        elif token.startswith("-p"):
+            yield "-p", token[2:].removeprefix("=")
+        else:
+            yield token, ""
+
+
+def _uncovered(
+    path_calls: list[list[str]], rest: list[str]
+) -> list[list[str]] | None:
+    """The path calls whose package ``rest`` doesn't select (a selected
+    package's suite already runs its test files), or None when ``rest`` has no
+    package selector at all."""
+    options = list(_cargo_options(rest))
+    # A package spec may carry a version: ``name@1.2.3``.
+    selected = {
+        value.partition("@")[0]
+        for option, value in options
+        if option in ("-p", "--package")
+    }
+    if any(option in ("--workspace", "--all") for option, _ in options):
+        excluded = {value for option, value in options if option == "--exclude"}
+        return [call for call in path_calls if call[1] in excluded]
+    if selected:
+        return [call for call in path_calls if call[1] not in selected]
+    return None
+
+
+def _translate_target(tokens: list[str], project_root: str) -> list[list[str]]:
+    """The argument lists of the ``cargo test`` calls that run ``tokens``.
+
+    One call, unless a package selector sits next to test-file paths: a
+    path's ``--test`` would narrow every selected package to that one binary,
+    so then each path and the remaining tokens run separately.
+    """
     translated: list[str] = []
+    path_calls: list[list[str]] = []
+    rest: list[str] = []
+    harness: list[str] = []
     value_follows = False
     for index, token in enumerate(tokens):
         if token == "--":
             # Everything after the separator belongs to the test harness.
-            translated.extend(tokens[index:])
+            harness = tokens[index:]
             break
+        flags = None
         if value_follows:
-            translated.append(token)
             value_follows = False
-            continue
-        if token in VALUE_OPTIONS:
-            translated.append(token)
+        elif token in VALUE_OPTIONS:
             value_follows = True
-            continue
-        flags = _path_to_test_flags(token, project_root)
-        translated.extend(flags if flags is not None else [token])
-    return translated
+        else:
+            flags = _path_to_test_flags(token, project_root)
+        if flags is None:
+            translated.append(token)
+            rest.append(token)
+        else:
+            translated.extend(flags)
+            path_calls.append(flags)
+    uncovered = _uncovered(path_calls, rest) if path_calls else None
+    calls = [translated] if uncovered is None else [*uncovered, rest]
+    return [[*call, *harness] for call in calls]
 
 
 def _unmappable_message(token: str) -> str:
@@ -139,13 +191,40 @@ def _unmappable_message(token: str) -> str:
     )
 
 
+def _run_cargo(
+    cargo_args: list[str], project_root: str
+) -> tuple[int, int, list[dict[str, str]], str]:
+    """One ``cargo test`` call as (passed, failed, failures, raw output)."""
+    try:
+        proc = subprocess.run(
+            [_cargo_command(), "test", *cargo_args],
+            cwd=project_root,
+            capture_output=True,
+            text=True,
+        )
+        raw_output = proc.stdout + proc.stderr
+    except OSError as error:
+        raw_output = str(error)
+        proc = None
+
+    summaries = SUMMARY_RE.findall(raw_output)
+    passed = sum(int(summary[0]) for summary in summaries)
+    failed = sum(int(summary[1]) for summary in summaries)
+    failures = _failure_messages(raw_output)
+
+    if proc is None or (proc.returncode != 0 and not summaries):
+        failed = max(failed, 1)
+        failures = [{"name": "cargo", "message": raw_output[-500:]}]
+    return passed, failed, failures, raw_output
+
+
 def main() -> int:
     test_target = sys.argv[1] if len(sys.argv) > 1 else ""
     project_root = sys.argv[2] if len(sys.argv) > 2 else "."
 
     start = time.monotonic()
     try:
-        cargo_args = _translate_target(shlex.split(test_target), project_root)
+        calls = _translate_target(shlex.split(test_target), project_root)
     except (UnmappablePath, OSError) as error:
         message = (
             _unmappable_message(str(error))
@@ -164,36 +243,18 @@ def main() -> int:
             )
         )
         return 0
-    try:
-        proc = subprocess.run(
-            [_cargo_command(), "test", *cargo_args],
-            cwd=project_root,
-            capture_output=True,
-            text=True,
-        )
-        raw_output = proc.stdout + proc.stderr
-    except OSError as error:
-        raw_output = str(error)
-        proc = None
+    results = [_run_cargo(cargo_args, project_root) for cargo_args in calls]
     duration_ms = int((time.monotonic() - start) * 1000)
-
-    summaries = SUMMARY_RE.findall(raw_output)
-    passed = sum(int(summary[0]) for summary in summaries)
-    failed = sum(int(summary[1]) for summary in summaries)
-    failures = _failure_messages(raw_output)
-
-    if proc is None or (proc.returncode != 0 and not summaries):
-        failed = max(failed, 1)
-        failures = [{"name": "cargo", "message": raw_output[-500:]}]
+    passed, failed, failures, outputs = zip(*results)
 
     print(
         json.dumps(
             {
-                "passed": passed,
-                "failed": failed,
+                "passed": sum(passed),
+                "failed": sum(failed),
                 "duration_ms": duration_ms,
-                "failures": failures,
-                "raw_output": raw_output[-3000:],
+                "failures": [failure for call in failures for failure in call],
+                "raw_output": "".join(outputs)[-3000:],
             }
         )
     )
