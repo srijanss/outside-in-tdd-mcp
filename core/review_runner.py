@@ -45,9 +45,11 @@ BUILT_STATUSES = ("completed", "awaiting_delivery")
 
 
 def _features_in_diff(entries, base: str, head: str, repo) -> list[dict]:
-    """The built features of the ledger whose commits ``base..head`` holds:
-    those started at base, or at a commit after it and before head. A
-    feature's own commits come after the HEAD it started at."""
+    """The built features of the ledger with commits in ``base..head``. A
+    feature's own commits come after the HEAD it started at (startHead), so
+    it counts when that is base, or a commit after it and before head. One
+    started earlier counts when the HEAD it completed at (endHead) is a later
+    commit in the range: it was committed while it ran."""
     built = [
         entry
         for entry in entries
@@ -65,8 +67,20 @@ def _features_in_diff(entries, base: str, head: str, repo) -> list[dict]:
         capture_output=True,
         text=True,
     ).stdout.split()
-    starts = {base, *commits} - {head}
-    return [entry for entry in built if entry["startHead"] in starts]
+    in_range = set(commits)
+    starts = {base, *in_range} - {head}
+
+    def committed_while_running(entry) -> bool:
+        end = entry.get("endHead")
+        return (
+            isinstance(end, str) and end != entry["startHead"] and end in in_range
+        )
+
+    return [
+        entry
+        for entry in built
+        if entry["startHead"] in starts or committed_while_running(entry)
+    ]
 
 
 def review_scope(start: str, categories=None) -> str:

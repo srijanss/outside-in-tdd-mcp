@@ -1408,6 +1408,11 @@ class TDDServer:
             return None
         return result.stdout.decode("utf-8", "replace")
 
+    def _head_field(self, field: str) -> dict[str, str]:
+        """{field: the HEAD commit}, or nothing when git can't tell."""
+        head = self._git_output("rev-parse", "HEAD")
+        return {field: head.strip()} if head else {}
+
     def _tested_snapshot(self) -> dict[str, Any] | None:
         """The commit and uncommitted files a test run saw, or None without
         git. _files_changed_since compares against it."""
@@ -2183,10 +2188,9 @@ class TDDServer:
                         plan_entry.pop(stale, None)
                     # Tells a review whether this feature's commits are in
                     # its range: they all come after this one.
-                    plan_entry.pop("startHead", None)
-                    start_head = self._git_output("rev-parse", "HEAD")
-                    if start_head:
-                        plan_entry["startHead"] = start_head.strip()
+                    for stale in ("startHead", "endHead"):
+                        plan_entry.pop(stale, None)
+                    plan_entry.update(self._head_field("startHead"))
                     plan_entry["testFile"] = arguments["testFile"]
                     plan_entry["targetFiles"] = list(arguments["targetFiles"])
                     plan_entry["recordedAt"] = datetime.now(timezone.utc).isoformat()
@@ -2412,7 +2416,7 @@ class TDDServer:
                     test_file=summary["testFile"],
                     target_files=target_files,
                     cycles_completed=summary["cyclesCompleted"],
-                    extra=refactor,
+                    extra={**refactor, **self._head_field("endHead")},
                 )
                 if summary.get("reviewFinding"):
                     self._mark_review_finding_fixed(summary["reviewFinding"])

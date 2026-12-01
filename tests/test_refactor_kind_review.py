@@ -92,8 +92,12 @@ def test_only_features_started_inside_the_reviewed_commits_reach_the_prompt(
         entry("in-the-middle", middle),
         entry("held-for-delivery", middle, status="awaiting_delivery"),
         entry("earlier-work", before),
+        # Started before the range, but committed while it ran.
+        entry("finished-inside", before, endHead=middle),
+        entry("finished-at-the-head", before, endHead=head),
+        entry("finished-at-the-start", before, endHead=start),
         # Nothing committed since it started is in the range.
-        entry("uncommitted", head),
+        entry("uncommitted", head, endHead=head),
         entry("given-up", middle, status="abandoned"),
         entry("unfinished", middle, status="in_progress"),
         entry("never-started", None),
@@ -119,7 +123,8 @@ def test_only_features_started_inside_the_reviewed_commits_reach_the_prompt(
         if line.startswith("Refactor features in this diff: ")
     ]
     assert named.endswith(
-        ': "at-the-start", "in-the-middle", "held-for-delivery".'
+        ': "at-the-start", "in-the-middle", "held-for-delivery", '
+        '"finished-inside", "finished-at-the-head".'
     )
 
 
@@ -264,3 +269,46 @@ def test_reviewing_a_completed_refactor_asks_about_unchanged_behaviour(tmp_path)
     assert MISSING_TESTS not in prompt
     assert "split-module" in prompt
     assert "Removed a dead test." in prompt
+
+
+def test_a_review_starting_midway_through_a_refactors_commits_still_names_it(
+    tmp_path,
+):
+    reviewer = _Reviewer()
+    server = _server(tmp_path, reviewer)
+    _call(
+        server,
+        "init_feature",
+        featureName="split-module",
+        testFile="test_a.py",
+        targetFiles=[],
+        kind="refactor",
+    )
+    middle = _commit(tmp_path, "first_half.py")
+    finished = _commit(tmp_path, "second_half.py")
+    _call(server, "run_tests")
+    assert _call(server, "complete_feature")["ok"] is True
+    _commit(tmp_path, "later.py")
+
+    _review(server, middle)
+    # From its last commit on, none of its work is left in the range.
+    _review(server, finished)
+
+    midway, afterwards = reviewer.prompts
+    assert 'Refactor features in this diff: "split-module".' in midway
+    assert NO_BEHAVIOUR_CHANGE not in afterwards
+    # A later run of the feature must not keep where this one ended.
+    ledger = tmp_path / ".tdd-features.json"
+    (entry,) = json.loads(ledger.read_text())
+    ledger.write_text(json.dumps([{**entry, "status": "pending"}]))
+    _call(
+        server,
+        "init_feature",
+        featureName="split-module",
+        testFile="test_a.py",
+        targetFiles=[],
+        kind="refactor",
+    )
+    (entry,) = json.loads(ledger.read_text())
+    assert entry["status"] == "in_progress"
+    assert "endHead" not in entry
