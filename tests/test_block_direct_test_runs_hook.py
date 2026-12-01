@@ -1,6 +1,7 @@
 """The scaffolded PreToolUse hook that blocks direct test-runner invocations."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -9,13 +10,91 @@ import pytest
 HOOK = Path(__file__).resolve().parent.parent / ".agents" / "hooks" / "block-direct-test-runs.sh"
 
 
-def _decision(command: str) -> str | None:
+def _decision(command: str, gate_fix: str | None = None) -> str | None:
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+    # The suite may itself run inside a gate-fix session: never inherit its variable.
+    env = {k: v for k, v in os.environ.items() if k != "ORQ_GATE_FIX"}
+    if gate_fix is not None:
+        env["ORQ_GATE_FIX"] = gate_fix
     proc = subprocess.run(
-        ["bash", str(HOOK)], input=payload, capture_output=True, text=True, check=True
+        ["bash", str(HOOK)], input=payload, capture_output=True, text=True, check=True, env=env
     )
     out = json.loads(proc.stdout)
     return out.get("hookSpecificOutput", {}).get("permissionDecision")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cargo nextest run -p orq-remote web_token_entry",
+        "cargo nextest run --package orq-core a::b",
+    ],
+)
+def test_gate_fix_session_may_rerun_one_crate(command):
+    assert _decision(command, gate_fix="1") is None
+
+
+@pytest.mark.parametrize(
+    ("gate_fix", "expected"),
+    [
+        ("1", None),
+        (None, "deny"),
+        ("", "deny"),
+        ("0", "deny"),
+        ("true", "deny"),
+        ("11", "deny"),
+    ],
+)
+def test_crate_rerun_is_allowed_only_when_gate_fix_is_exactly_1(gate_fix, expected):
+    assert _decision("cargo nextest run -p orq-remote web_token_entry", gate_fix) == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cargo nextest run --workspace",
+        "cargo nextest run -p orq-core --workspace",
+        "cargo nextest run -p orq-core --workspace=true",
+        "cargo nextest run -p orq-core --all",
+        "cargo nextest run -p x --exclude y",
+        "cargo nextest run -p x --exclude=y",
+        "cargo nextest run",
+        "cargo nextest run orq-core",
+        "cargo nextest list -p orq-core",
+        "cargo test -p orq-core",
+        "cargo nextest run -p x; rm -rf /tmp/a",
+        "cargo nextest run -p x && cargo test",
+        "cargo nextest run -p x | tee out.log",
+        "cargo nextest run -p x & cargo test",
+        "cargo nextest run -p x > out.log",
+        "cargo nextest run -p x < in.log",
+        "cargo nextest run -p x $(echo y)",
+        "cargo nextest run -p x `echo y`",
+        "cargo nextest run -p x $FILTER",
+        'cargo nextest run -p "x"',
+        "cargo nextest run -p x 'y'",
+        "cd a && cargo nextest run -p x",
+        "RUSTFLAGS=x cargo nextest run -p x",
+        "pytest",
+        "npm test",
+    ],
+)
+def test_gate_fix_session_is_denied_every_other_form(command):
+    assert _decision(command, gate_fix="1") == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cargo nextest run -p x\nrm -rf /tmp/a",
+        "cargo nextest run -p x\ncargo test --workspace",
+        "cargo test --workspace\ncargo nextest run -p x",
+        "echo hi\ncargo nextest run -p x",
+        "cargo nextest run -p x \\\n--workspace",
+    ],
+)
+def test_gate_fix_session_is_denied_a_multi_line_command(command):
+    assert _decision(command, gate_fix="1") == "deny"
 
 
 @pytest.mark.parametrize(

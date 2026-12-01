@@ -8,6 +8,21 @@ set -euo pipefail
 input="$(cat)"
 cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
 
+# An orq gate-fix session (ORQ_GATE_FIX=1) has no TDD feature, so run_tests() is not open to it: it may
+# re-run the tests the gate log names as failing, one crate at a time, as the single command
+# `cargo nextest run -p <crate> [<filter or option>...]`. Plain words only (no shell separators,
+# substitutions, quotes or redirections), and never a whole-workspace run: the gate does that.
+gate_fix_rerun='^[[:space:]]*cargo[[:space:]]+nextest[[:space:]]+run[[:space:]]+(-p|--package)[[:space:]]+[A-Za-z0-9_-]+([[:space:]]+[A-Za-z0-9_:.=/-]+)*[[:space:]]*$'
+whole_workspace='(^|[[:space:]])--(workspace|all|exclude)([[:space:]=]|$)'
+# grep matches line by line, so a multi-line command is refused before either match.
+if [ "${ORQ_GATE_FIX:-}" = "1" ] \
+  && [[ "$cmd" != *$'\n'* ]] \
+  && printf '%s' "$cmd" | grep -Eq "$gate_fix_rerun" \
+  && ! printf '%s' "$cmd" | grep -Eq -- "$whole_workspace"; then
+  echo '{}'
+  exit 0
+fi
+
 # Boundary: start of string, or right after a shell separator (; & |, which
 # also covers && and || since each still contains one of those chars). The
 # runner name must end at whitespace, a separator, a redirection (< >), or
