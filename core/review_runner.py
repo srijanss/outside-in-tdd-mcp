@@ -44,12 +44,24 @@ def _ledger(rounds: list[dict], live: list[dict]) -> list[dict]:
 BUILT_STATUSES = ("completed", "awaiting_delivery")
 
 
+def _commits(repo, revisions: str, check: bool = True) -> list[str]:
+    """The commits of ``revisions``, such as ``a..b``. Without ``check``, none
+    when git can't tell."""
+    return subprocess.run(
+        ["git", "rev-list", "--end-of-options", revisions],
+        cwd=repo,
+        check=check,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+
+
 def _features_in_diff(entries, base: str, head: str, repo) -> list[dict]:
     """The built features of the ledger with commits in ``base..head``. A
     feature's own commits come after the HEAD it started at (startHead), so
     it counts when that is base, or a commit after it and before head. One
-    started earlier counts when the HEAD it completed at (endHead) is a later
-    commit in the range: it was committed while it ran."""
+    started earlier counts when a commit made while it ran, from there to the
+    HEAD it completed at (endHead), is in the range."""
     built = [
         entry
         for entry in entries
@@ -60,21 +72,16 @@ def _features_in_diff(entries, base: str, head: str, repo) -> list[dict]:
     ]
     if not built:
         return []
-    commits = subprocess.run(
-        ["git", "rev-list", f"{base}..{head}"],
-        cwd=repo,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.split()
-    in_range = set(commits)
+    in_range = set(_commits(repo, f"{base}..{head}"))
     starts = {base, *in_range} - {head}
 
     def committed_while_running(entry) -> bool:
-        end = entry.get("endHead")
-        return (
-            isinstance(end, str) and end != entry["startHead"] and end in in_range
-        )
+        start, end = entry["startHead"], entry.get("endHead")
+        if not isinstance(end, str) or end == start:
+            return False
+        # A rebased and pruned commit must not fail the review.
+        ran = _commits(repo, f"{start}..{end}", check=False)
+        return not in_range.isdisjoint(ran)
 
     return [
         entry

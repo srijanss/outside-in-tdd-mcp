@@ -83,8 +83,8 @@ def test_only_features_started_inside_the_reviewed_commits_reach_the_prompt(
     tmp_path,
 ):
     _git(tmp_path, "init", "-q")
-    before, start, middle, head = (
-        _commit(tmp_path, name) for name in ("a", "b", "c", "d")
+    before, start, middle, head, after = (
+        _commit(tmp_path, name) for name in ("a", "b", "c", "d", "e")
     )
 
     def entry(name, started_at, status="completed", **fields):
@@ -105,8 +105,13 @@ def test_only_features_started_inside_the_reviewed_commits_reach_the_prompt(
         entry("finished-inside", before, endHead=middle),
         entry("finished-at-the-head", before, endHead=head),
         entry("finished-at-the-start", before, endHead=start),
+        # Its commits start before the range and end after it.
+        entry("spanning-the-range", before, endHead=after),
         # Nothing committed since it started is in the range.
         entry("uncommitted", head, endHead=head),
+        entry("later-work", head, endHead=after),
+        # Commits git no longer has, e.g. after a rebase and a prune.
+        entry("pruned", before, endHead="0" * 40),
         entry("given-up", middle, status="abandoned"),
         entry("unfinished", middle, status="in_progress"),
         entry("never-started", None),
@@ -123,7 +128,7 @@ def test_only_features_started_inside_the_reviewed_commits_reach_the_prompt(
         load_features=lambda: ledger,
     )
 
-    review_id = manager.start(f"{start}..HEAD")
+    review_id = manager.start(f"{start}..{head}")
 
     assert manager.await_result(review_id, timeout=10)["status"] == "done"
     (named,) = [
@@ -133,7 +138,7 @@ def test_only_features_started_inside_the_reviewed_commits_reach_the_prompt(
     ]
     assert named.endswith(
         ': "at-the-start", "in-the-middle", "held-for-delivery", '
-        '"finished-inside", "finished-at-the-head".'
+        '"finished-inside", "finished-at-the-head", "spanning-the-range".'
     )
 
 
