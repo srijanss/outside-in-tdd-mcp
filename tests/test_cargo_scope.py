@@ -332,3 +332,18 @@ def test_harness_args_apply_to_every_call_and_never_select_packages(tmp_path):
     ]
     _, calls = run_target(tmp_path, "crates/a/tests/t.rs -- --skip -p")
     assert calls == ["test -p a --test t -- --skip -p"]
+
+
+def test_a_test_file_call_keeps_the_options_that_do_not_select_what_runs(tmp_path):
+    shared = (
+        "--features special -Fmore --release --target triple --config k=v"
+        " --offline --profile=ci --no-fail-fast -j 2"
+    )
+    # Package and target selectors and name filters stay with the suite call.
+    selecting = "--package=b --lib --bin tool --test=other some_filter"
+
+    _, calls = run_target(tmp_path, f"crates/a/tests/t.rs {selecting} {shared}")
+
+    assert calls == [f"test -p a --test t {shared}", f"test {selecting} {shared}"]
+    _, calls = run_target(tmp_path, "crates/a/tests/t.rs --workspace --exclude a -r")
+    assert calls == ["test -p a --test t -r", "test --workspace --exclude a -r"]

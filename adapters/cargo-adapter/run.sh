@@ -111,20 +111,32 @@ VALUE_OPTIONS = frozenset(
 )
 
 
-def _cargo_options(tokens: list[str]) -> Iterator[tuple[str, str]]:
-    """(option, value) for each of cargo's own tokens (none after ``--``);
-    the value is empty for a token that takes none."""
+def _cargo_options(tokens: list[str]) -> Iterator[tuple[str, str, list[str]]]:
+    """(option, value, tokens as written) for each of cargo's own tokens (none
+    after ``--``); the value is empty for a token that takes none."""
     remaining = iter(tokens)
     for token in remaining:
         if token in VALUE_OPTIONS:
-            yield token, next(remaining, "")
+            value = next(remaining, None)
+            written = [token] if value is None else [token, value]
+            yield token, value or "", written
         elif token.startswith("--"):
             option, _, value = token.partition("=")
-            yield option, value
+            yield option, value, [token]
         elif token.startswith("-p"):
-            yield "-p", token[2:].removeprefix("=")
+            yield "-p", token[2:].removeprefix("="), [token]
         else:
-            yield token, ""
+            yield token, "", [token]
+
+
+# Options choosing which packages and which targets ``cargo test`` runs.
+SELECTORS = frozenset(
+    {
+        "-p", "--package", "--workspace", "--all", "--exclude", "--lib",
+        "--bins", "--bin", "--tests", "--test", "--examples", "--example",
+        "--benches", "--bench", "--all-targets", "--doc",
+    }
+)
 
 
 def _uncovered(
@@ -132,20 +144,32 @@ def _uncovered(
 ) -> list[list[str]] | None:
     """The path calls whose package ``rest`` doesn't select (a selected
     package's suite already runs its test files), or None when ``rest`` has no
-    package selector at all."""
+    package selector at all.
+
+    Each keeps ``rest``'s other options (features, profile, target, ...), but
+    not its selectors or test-name filters.
+    """
     options = list(_cargo_options(rest))
     # A package spec may carry a version: ``name@1.2.3``.
     selected = {
         value.partition("@")[0]
-        for option, value in options
+        for option, value, _ in options
         if option in ("-p", "--package")
     }
-    if any(option in ("--workspace", "--all") for option, _ in options):
-        excluded = {value for option, value in options if option == "--exclude"}
-        return [call for call in path_calls if call[1] in excluded]
-    if selected:
-        return [call for call in path_calls if call[1] not in selected]
-    return None
+    if any(option in ("--workspace", "--all") for option, _, _ in options):
+        excluded = {value for option, value, _ in options if option == "--exclude"}
+        uncovered = [call for call in path_calls if call[1] in excluded]
+    elif selected:
+        uncovered = [call for call in path_calls if call[1] not in selected]
+    else:
+        return None
+    shared = [
+        token
+        for option, _, written in options
+        if option.startswith("-") and option not in SELECTORS
+        for token in written
+    ]
+    return [[*call, *shared] for call in uncovered]
 
 
 def _translate_target(tokens: list[str], project_root: str) -> list[list[str]]:
