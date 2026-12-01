@@ -2523,16 +2523,20 @@ class TDDServer:
         )[0]
 
     def _scope_covers_suite(
-        self, config: dict[str, Any], scope: str, default_test_dir: str
+        self,
+        config: dict[str, Any],
+        scope: str,
+        default_test_dir: str,
+        target: str | None = None,
     ) -> bool:
         """Whether scope runs everything default_test_dir runs: the
         adapter's own answer when it has one (it knows which of its
         runner's options only change output), else the runner-agnostic
-        check."""
+        check. target is passed on to _adapter_test_dir."""
         adapter_path = config["adapterPath"]
         # Compared in one spelling, relative to the root, so that absolute,
         # "..", root- and test-dir-relative paths to one place match.
-        test_dir = self._adapter_test_dir(config)
+        test_dir = self._adapter_test_dir(config, target)
         scope, default_test_dir = (
             _resolve_scope_paths(
                 text, self.project_root, test_dir, "", root_relative=True
@@ -2592,6 +2596,7 @@ class TDDServer:
         if error:
             return {"error": error}
         default_test_dir = config.get("defaultTestDir", "").strip()
+        given_scope = scope
         missing_path = None
         # The configured expression is what the adapter already takes.
         if scope.strip() != default_test_dir:
@@ -2602,7 +2607,10 @@ class TDDServer:
         if (
             default_test_dir
             and config.get("regressionScopeDefault") == "changed"
-            and self._scope_covers_suite(config, scope, default_test_dir)
+            # The directory is inferred from the scope, as it was to resolve it.
+            and self._scope_covers_suite(
+                config, scope, default_test_dir, given_scope
+            )
         ):
             return {
                 "error": (

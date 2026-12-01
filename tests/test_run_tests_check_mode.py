@@ -124,6 +124,22 @@ def test_a_changed_mode_check_of_the_full_suite_is_left_to_the_gate(
     assert _targets(tmp_path) == []
 
 
+def test_a_changed_mode_check_of_the_suite_in_an_inferred_directory_is_refused(
+    tmp_path,
+):
+    # The scope is spelled from the directory inferred from it, defaultTestDir
+    # from the project root.
+    server = _server(
+        tmp_path, defaultTestDir="src/tests/", regressionScopeDefault="changed"
+    )
+    (tmp_path / "src" / "tests").mkdir(parents=True)
+
+    payload = _call(server, "run_tests", regressionScope="tests/")
+
+    assert "gate" in payload["error"]
+    assert _targets(tmp_path) == []
+
+
 def test_a_check_infers_the_adapters_test_directory_from_its_scope(tmp_path):
     # No testWorkingDir: a closing run infers it from the cycle's target, which
     # a check doesn't have.
