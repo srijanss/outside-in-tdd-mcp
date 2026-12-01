@@ -1640,7 +1640,8 @@ def test_run_tests_runs_regression_sweep_scoped_to_given_regression_scope(tmp_pa
 
     assert payload["phase"] == "red"
     assert payload["cycleCount"] == 1
-    assert payload["testResult"]["passed"] == 1
+    # test_a.py as the cycle's target, then again as the given scope.
+    assert payload["testResult"]["passed"] == 2
     assert payload["testResult"]["failed"] == 0
 
 

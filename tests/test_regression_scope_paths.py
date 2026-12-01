@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 
 import core.server as server_module
-from core.adapter_contract import AdapterResult, AdapterTimeoutError, run_adapter
+from core.adapter_contract import (
+    AdapterError,
+    AdapterResult,
+    AdapterTimeoutError,
+    run_adapter,
+)
 from core.server import ConfigError, TDDServer, load_config
 from tests.test_tool_descriptions import listed_tools
 
@@ -53,6 +58,188 @@ def adapter_targets(tmp_path):
     return (tmp_path / "calls.log").read_text().splitlines()
 
 
+CARGO_TARGET = "-p orq-cli --bin orq features_cmd"
+
+
+def recording_adapter(monkeypatch, results):
+    """Replaces the adapter with one that records each target and answers
+    with results' entry for it: an AdapterResult, or an exception to raise.
+    A target without an entry passes one test."""
+    seen = []
+
+    def adapter(adapter_path, target, project_root, timeout_s=None):
+        seen.append(target)
+        result = results.get(target, AdapterResult(passed=1, failed=0))
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(server_module, "run_adapter", adapter)
+    return seen
+
+
+def test_a_given_scope_runs_apart_from_the_cycle_target(tmp_path, monkeypatch):
+    server = project(tmp_path, test_file=CARGO_TARGET)
+    seen = recording_adapter(monkeypatch, {})
+
+    payload = call(server, "run_tests", regressionScope="-p orq-cli")
+
+    assert seen == [CARGO_TARGET, "-p orq-cli"]
+    assert payload["phase"] == "red"
+
+
+def failure(name, message="boom"):
+    return {"name": name, "message": message}
+
+
+def test_the_two_calls_are_added_up_and_the_scopes_failures_are_regressions(
+    tmp_path, monkeypatch
+):
+    server = project(tmp_path, test_file=CARGO_TARGET)
+    recording_adapter(
+        monkeypatch,
+        {
+            CARGO_TARGET: AdapterResult(passed=2, failed=0, duration_ms=200),
+            "-p orq-cli": AdapterResult(
+                passed=40,
+                failed=1,
+                duration_ms=3000,
+                failures=[failure("other::breaks")],
+            ),
+        },
+    )
+
+    payload = call(server, "run_tests", regressionScope="-p orq-cli")
+
+    assert payload["testResult"] == {
+        "passed": 42,
+        "failed": 1,
+        "durationMs": 3200,
+        "failures": [failure("REGRESSION: other::breaks")],
+    }
+    assert payload["phase"] == "refactor"
+    assert "pre-existing failures elsewhere" in payload["lastError"]
+    assert "Refactor broke the tests" not in payload["lastError"]
+
+
+def test_a_target_failure_keeps_its_name_when_the_scope_repeats_it(
+    tmp_path, monkeypatch
+):
+    server = project(tmp_path, test_file=CARGO_TARGET)
+    own = AdapterResult(passed=1, failed=1, failures=[failure("own::fails")])
+    recording_adapter(monkeypatch, {CARGO_TARGET: own, "-p orq-cli": own})
+
+    payload = call(server, "run_tests", regressionScope="-p orq-cli")
+
+    assert payload["testResult"]["failed"] == 2
+    assert payload["testResult"]["failures"] == [failure("own::fails")]
+    # Nothing failed beyond the target's own test, so no regression to report.
+    assert payload["lastError"] == "Refactor broke the tests."
+
+
+@pytest.mark.parametrize(
+    "target, scope, kept",
+    [
+        ("target ran", "scope ran", "target ran\nscope ran"),
+        # Each keeps its tail: half of the 3000 characters each...
+        ("t" * 5000, "s" * 5000, "t" * 1500 + "\n" + "s" * 1499),
+        # ...and what one leaves unused goes to the other.
+        ("t" * 5000, "scope ran", "t" * 2990 + "\nscope ran"),
+        ("target ran", "s" * 5000, "target ran\n" + "s" * 2989),
+    ],
+    ids=["short", "long", "long-target", "long-scope"],
+)
+def test_the_raw_output_holds_both_calls_target_first_within_the_limit(
+    tmp_path, monkeypatch, target, scope, kept
+):
+    server = project(tmp_path, test_file=CARGO_TARGET)
+    recording_adapter(
+        monkeypatch,
+        {
+            CARGO_TARGET: AdapterResult(passed=1, failed=0, raw_output=target),
+            "-p orq-cli": AdapterResult(passed=1, failed=0, raw_output=scope),
+        },
+    )
+
+    call(server, "run_tests", regressionScope="-p orq-cli")
+
+    assert server.sm.stack[-1].last_result.raw_output == kept
+
+
+def test_recreate_db_prefixes_and_records_both_calls(tmp_path, monkeypatch):
+    server = project(
+        tmp_path,
+        config={"recreateDbArgs": "--create-db"},
+        test_file=CARGO_TARGET,
+    )
+    seen = recording_adapter(monkeypatch, {})
+
+    payload = call(
+        server, "run_tests", regressionScope="-p orq-cli", recreateDb=True
+    )
+
+    ran = [f"--create-db {CARGO_TARGET}", "--create-db -p orq-cli"]
+    assert seen == ran
+    log = call(server, "session_start")["sessionLog"]
+    entry = [e for e in log if e["event"] == "run_tests"][-1]
+    for record in (payload, entry):
+        assert record["recreateDb"] is True
+        assert [record["testTarget"], record["regressionTarget"]] == ran
+
+
+@pytest.mark.parametrize("scope", ["", "   "], ids=["empty", "spaces"])
+def test_a_blank_scope_never_reaches_the_adapter_on_its_own(
+    tmp_path, monkeypatch, scope
+):
+    # An empty target would run whatever the runner runs by default.
+    server = project(tmp_path)
+    seen = recording_adapter(monkeypatch, {})
+
+    call(server, "run_tests", regressionScope=scope)
+
+    assert [target.strip() for target in seen] == ["tests/test_a.py"]
+
+
+@pytest.mark.parametrize("failing", [CARGO_TARGET, "-p orq-cli"], ids=["target", "scope"])
+def test_an_adapter_error_in_either_call_is_the_response(
+    tmp_path, monkeypatch, failing
+):
+    server = project(tmp_path, test_file=CARGO_TARGET)
+    status = server.sm.status()
+    recording_adapter(monkeypatch, {failing: AdapterError("no runner")})
+
+    payload = call(server, "run_tests", regressionScope="-p orq-cli")
+
+    assert "Adapter failed" in payload["error"]
+    assert "no runner" in payload["error"]
+    assert "testResult" not in payload
+    assert server.sm.status() == status
+
+
+@pytest.mark.parametrize(
+    "scope, sweep",
+    [
+        ("skip", CARGO_TARGET),
+        ("tests/", f"{CARGO_TARGET} tests/"),
+        (" tests/ ", f"{CARGO_TARGET}  tests/ "),
+    ],
+    ids=["skip", "default-dir", "spaced-default-dir"],
+)
+def test_every_other_run_stays_a_single_call(
+    tmp_path, monkeypatch, scope, sweep
+):
+    server = project(tmp_path, test_file=CARGO_TARGET)
+    seen = recording_adapter(monkeypatch, {})
+
+    closing = call(server, "run_tests", regressionScope=scope)
+    # The next cycle's RED run is not a closing REFACTOR: the target alone.
+    red = call(server, "run_tests", regressionScope="-p orq-cli")
+
+    assert seen == [sweep, CARGO_TARGET]
+    assert closing["phase"] == "red"
+    assert red["testResult"]["passed"] == 1
+
+
 def test_a_list_a_json_array_string_and_a_spaced_string_give_the_same_adapter_call(
     tmp_path,
 ):
@@ -69,9 +256,9 @@ def test_a_list_a_json_array_string_and_a_spaced_string_give_the_same_adapter_ca
         payload = call(server, "run_tests", regressionScope=scope)
 
         assert payload["phase"] == "red", (form, payload)
-        targets[form] = adapter_targets(tmp_path / form)[-1]
+        targets[form] = adapter_targets(tmp_path / form)[-2:]
 
-    expected = "tests/test_a.py tests/test_a.py tests/test_b.py"
+    expected = ["tests/test_a.py", "tests/test_a.py tests/test_b.py"]
     assert targets == {"list": expected, "json": expected, "spaced": expected}
 
 
@@ -96,8 +283,8 @@ def test_a_src_prefixed_and_an_unprefixed_path_both_reach_a_run_from_src(
         payload = call(server, "run_tests", regressionScope=scope)
 
         assert payload.get("phase") == "red", (form, payload)
-        target = adapter_targets(tmp_path / form)[-1]
-        assert target == f"tests/test_a.py {given}", form
+        targets = adapter_targets(tmp_path / form)[-2:]
+        assert targets == ["tests/test_a.py", given], form
 
 
 @pytest.mark.parametrize(
@@ -150,7 +337,7 @@ def test_options_and_filter_words_are_not_taken_for_paths(tmp_path, scope):
     payload = call(server, "run_tests", regressionScope=scope)
 
     assert payload.get("phase") == "red", payload
-    assert adapter_targets(tmp_path)[-1] == f"tests/test_a.py {scope}"
+    assert adapter_targets(tmp_path)[-2:] == ["tests/test_a.py", scope]
 
 
 @pytest.mark.parametrize("mode", ["affected", "changed"])
@@ -202,7 +389,7 @@ def test_a_mapped_scope_means_the_root_path_when_the_run_dir_has_it_too(
     assert suggested == "../tests/test_b.py::test_x"
     # Sent back, it still names that file.
     assert call(server, "run_tests", regressionScope=suggested)["phase"] == "red"
-    assert adapter_targets(tmp_path)[-1] == f"tests/test_a.py {suggested}"
+    assert adapter_targets(tmp_path)[-2:] == ["tests/test_a.py", suggested]
 
 
 @pytest.mark.parametrize("default_test_dir", ["tests/", "src/tests"])
@@ -314,7 +501,8 @@ def test_a_timeout_above_the_maximum_is_clamped_with_a_note(
         server, "run_tests", regressionScope="tests/test_b.py", timeoutSeconds=900
     )
 
-    assert seen == [600]
+    # The cycle's target, then the scope; the first timeout ends the run.
+    assert seen == ([600] if adapter_times_out else [600, 600])
     assert payload["timeoutNote"] == (
         "timeoutSeconds 900 is above maxAdapterTimeoutSeconds (600); this run "
         "was limited to 600 seconds."

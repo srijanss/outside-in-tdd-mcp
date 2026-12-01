@@ -252,14 +252,17 @@ def test_changed_mode_still_runs_narrower_scopes_and_skip(tmp_path):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("")
 
+        before = adapter_calls(tmp_path / name)
+
         payload = sweep(server, scope)
 
         assert "error" not in payload, name
-        last_call = adapter_calls(tmp_path / name)[-1].split()
-        assert "tests/test_f.py" in last_call, name
-        assert "tests/" not in last_call, name
-        if expected:
-            assert expected in last_call, name
+        # The cycle's target, then the scope when there is one.
+        targets = [
+            call.split()[0]
+            for call in adapter_calls(tmp_path / name)[len(before) :]
+        ]
+        assert targets == ["tests/test_f.py", *([expected] if expected else [])], name
         assert server.sm.phase == "red", name
 
 

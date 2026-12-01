@@ -35,6 +35,7 @@ from mcp.server.models import InitializationOptions
 from core.adapter_contract import (
     DEFAULT_TIMEOUT_S,
     AdapterError,
+    AdapterResult,
     AdapterTimeoutError,
     covers_full_suite,
     default_recreate_db_args,
@@ -616,6 +617,9 @@ DEFAULT_TEST_NAME_PATTERNS: dict[str, str] = {
     "pytest-adapter": r"^\s*(?:async\s+)?def\s+(test_\w+)",
 }
 MAX_FAILURE_MESSAGE_CHARS = 500
+# What the bundled adapters keep of one run's output; two calls added up are
+# held to the same.
+MAX_RAW_OUTPUT_CHARS = 3000
 FILE_EXTENSION = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,4}$")
 
 
@@ -851,6 +855,30 @@ def _cap_failures(failures: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
         )
     return capped
+
+
+def _join_raw_output(first: str, second: str) -> str:
+    """Both outputs within MAX_RAW_OUTPUT_CHARS: each keeps its tail, with
+    half the room each, and what one leaves unused goes to the other."""
+    first_room = max(
+        MAX_RAW_OUTPUT_CHARS // 2, MAX_RAW_OUTPUT_CHARS - len(second) - 1
+    )
+    first = first[-first_room:]
+    return f"{first}\n{second[-(MAX_RAW_OUTPUT_CHARS - len(first) - 1):]}"
+
+
+def _add_up(first: AdapterResult, second: AdapterResult) -> AdapterResult:
+    """Two adapter calls as one result, first's failures ahead of second's.
+    Counts are summed; a failure both calls report alike is listed once."""
+    listed = {(f["name"], f["message"]) for f in first.failures}
+    return AdapterResult(
+        passed=first.passed + second.passed,
+        failed=first.failed + second.failed,
+        duration_ms=first.duration_ms + second.duration_ms,
+        failures=first.failures
+        + [f for f in second.failures if (f["name"], f["message"]) not in listed],
+        raw_output=_join_raw_output(first.raw_output, second.raw_output),
+    )
 
 
 class ConfigError(Exception):
@@ -2545,8 +2573,10 @@ class TDDServer:
             self.sm.phase == "refactor"
             and self.sm.depth == 1
             and regression_scope not in (None, "skip")
-            # The configured expression is what the adapter already takes.
-            and regression_scope.strip() != (default_test_dir or "").strip()
+            # A blank scope names nothing to run, and the configured
+            # expression is what the adapter already takes.
+            and regression_scope.strip()
+            not in ("", (default_test_dir or "").strip())
         )
         missing_path = None
         if sweeping_given_scope:
@@ -2597,7 +2627,9 @@ class TDDServer:
         # almost always already contains test_target — summing two runs
         # would double-count the overlap, and running it as a single
         # pytest invocation lets pytest's own collection dedupe overlapping
-        # paths for free.
+        # paths for free. A given regression scope is the exception: it runs
+        # in a call of its own, because the selectors and filters of a
+        # runner-expression test_target would narrow it in a shared one.
         closing_base_refactor = (
             self.sm.phase == "refactor" and self.sm.depth == 1 and default_test_dir
         )
@@ -2618,11 +2650,12 @@ class TDDServer:
                         f"defaultTestDir in .tdd-config.json is malformed: {exc}"
                     )
                 }
-        run_target = (
-            f"{test_target} {default_test_dir}"
-            if closing_base_refactor
-            else test_target
-        )
+        if sweeping_given_scope:
+            run_targets = [test_target, regression_scope]
+        elif closing_base_refactor:
+            run_targets = [f"{test_target} {default_test_dir}"]
+        else:
+            run_targets = [test_target]
         if recreate_db:
             recreate_db_args = (config.get("recreateDbArgs") or "").strip()
             if not recreate_db_args:
@@ -2637,31 +2670,57 @@ class TDDServer:
                         "adapter has no default for this project."
                     )
                 }
-            run_target = f"{recreate_db_args} {run_target}"
+            run_targets = [f"{recreate_db_args} {t}" for t in run_targets]
 
         clamp_note = timeout_note(config, timeout_seconds)
         try:
             timeout_s = resolve_adapter_timeout(config, requested=timeout_seconds)
-            result = run_adapter(
-                adapter_path, run_target, self.project_root, timeout_s=timeout_s
-            )
+            results = [
+                run_adapter(
+                    adapter_path, target, self.project_root, timeout_s=timeout_s
+                )
+                for target in run_targets
+            ]
         except AdapterError as exc:
             return {**_adapter_failure(exc, config), **clamp_note}
+
+        if sweeping_given_scope:
+            own_result, scope_result = results
+            result = _add_up(own_result, scope_result)
+        else:
+            (result,) = results
 
         own_target_broke = None
         has_extra_regressions = False
         if closing_base_refactor and result.failed > 0:
-            # Something in the combined run failed — find out whether it's
-            # this cycle's own test or a pre-existing regression elsewhere,
-            # only now that we actually need to know (rare path).
-            try:
-                own_result = run_adapter(
-                    adapter_path, test_target, self.project_root, timeout_s=timeout_s
-                )
-            except AdapterError as exc:
-                return {**_adapter_failure(exc, config), **clamp_note}
+            # Something in the sweep failed — find out whether it's this
+            # cycle's own test or a pre-existing regression elsewhere. After
+            # a combined run that takes a second call, made only now that we
+            # actually need to know (rare path).
+            if not sweeping_given_scope:
+                try:
+                    own_result = run_adapter(
+                        adapter_path,
+                        test_target,
+                        self.project_root,
+                        timeout_s=timeout_s,
+                    )
+                except AdapterError as exc:
+                    return {**_adapter_failure(exc, config), **clamp_note}
             own_target_broke = own_result.failed > 0
-            has_extra_regressions = result.failed > own_result.failed
+            own_failure_names = {f["name"] for f in own_result.failures}
+            if sweeping_given_scope:
+                # The sum counts the target twice when the scope holds it
+                # too, so compare what the scope call failed instead.
+                has_extra_regressions = (
+                    scope_result.failed > own_result.failed
+                    or any(
+                        f["name"] not in own_failure_names
+                        for f in scope_result.failures
+                    )
+                )
+            else:
+                has_extra_regressions = result.failed > own_result.failed
             if not own_target_broke or has_extra_regressions:
                 # Either none of the combined failures are the own target's
                 # (own_target_broke is False), or the own target broke *and*
@@ -2669,7 +2728,6 @@ class TDDServer:
                 # isn't one of the own target's as a regression, in both
                 # cases, instead of only when the own target is entirely
                 # clean.
-                own_failure_names = {f["name"] for f in own_result.failures}
                 result.failures = [
                     f
                     if own_target_broke and f["name"] in own_failure_names
@@ -2688,8 +2746,10 @@ class TDDServer:
             suppress_stub_hint=self._failing_tests_drive_mocks(capped_failures),
         )
         recreate_evidence = (
-            {"recreateDb": True, "testTarget": run_target} if recreate_db else {}
+            {"recreateDb": True, "testTarget": run_targets[0]} if recreate_db else {}
         )
+        if recreate_db and sweeping_given_scope:
+            recreate_evidence["regressionTarget"] = run_targets[1]
         self._log_event(
             "run_tests",
             passed=result.passed,

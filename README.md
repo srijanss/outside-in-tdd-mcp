@@ -474,7 +474,11 @@ the server running the reviewer and tracking the rounds. Used by the
     naming a `suggestedScope`. Only words spelled as paths (a separator or a
     file extension) are checked, so test-name filters pass; after a bare
     option, only one ending like the cycle's test files is. A scope equal to
-    `defaultTestDir` is passed through as it is. The
+    `defaultTestDir` is passed through as it is, in one adapter call after the
+    cycle's test target. Any other scope gets a call of its own after the
+    target's, so the target's selectors and filters can't narrow it: counts and
+    durations are summed (a test in both is counted twice) and failures only
+    the scope's call reports are prefixed `REGRESSION:`. The
     response carries `suggestedScope` and `fullSuiteScope` (the whole
     `defaultTestDir`; under `regressionScopeDefault: "changed"`,
     `fullSuite: "gate"` instead, and a `regressionScope` covering
@@ -555,7 +559,8 @@ the server running the reviewer and tracking the rounds. Used by the
     VERIFY_GREEN. Use plain `run_tests` + `verify` when you want to confirm
     each checkpoint yourself.
   - With `recreateDb`, the response and the session log record
-    `recreateDb: true` and the `testTarget` actually passed to the adapter.
+    `recreateDb: true` and the `testTarget` actually passed to the adapter
+    (plus `regressionTarget` when the scope ran in a call of its own).
     The response carries the result once, as `testResult`; `lastResult` is
     only in `get_status`.
 - **Stub-only hint** — a missing-name failure (import/attribute error) normally
