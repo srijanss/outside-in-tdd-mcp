@@ -334,14 +334,23 @@ def _run_cargo(
     return passed, failed, failures, raw_output
 
 
+IGNORED_RE = re.compile(r"; (\d+) ignored;")
+# Options after which a call runs no tests by design.
+NON_RUNNING_OPTIONS = frozenset({"--no-run", "--list"})
+
+
 def _no_module_tests_error(
+    cargo_args: list[str],
     modules: list[list[str]],
     result: tuple[int, int, list[dict[str, str]], str],
 ) -> tuple[int, int, list[dict[str, str]], str]:
     """Turn a run of a module filter that ran no tests into a failure that
-    names the binary to run instead."""
+    names the binary to run instead. A call that only builds or lists tests,
+    or whose matching tests are all ignored, ran none by design."""
     passed, failed, failures, raw_output = result
-    if not modules or passed or failed:
+    if not modules or passed or failed or NON_RUNNING_OPTIONS & set(cargo_args):
+        return result
+    if any(int(ignored) for ignored in IGNORED_RE.findall(raw_output)):
         return result
     package, binary, module_filter = modules[0][1], modules[0][3], modules[0][4]
     message = (
@@ -379,7 +388,9 @@ def main() -> int:
         )
         return 0
     results = [
-        _no_module_tests_error(modules, _run_cargo(cargo_args, project_root))
+        _no_module_tests_error(
+            cargo_args, modules, _run_cargo(cargo_args, project_root)
+        )
         for cargo_args, modules in calls
     ]
     duration_ms = int((time.monotonic() - start) * 1000)

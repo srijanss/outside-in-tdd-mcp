@@ -235,6 +235,36 @@ def test_several_module_files_run_one_cargo_call_each(web_workspace, tmp_path):
     ]
 
 
+@pytest.mark.parametrize(
+    "extra, output",
+    [
+        ("", "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured;"),
+        ("--no-run", "  Executable tests/web/main.rs (target/debug/deps/web-1)"),
+        ("-- --list", "alpha::first: test"),
+    ],
+    ids=["ignored-only", "no-run", "list"],
+)
+def test_module_filter_that_lists_builds_or_only_ignores_is_not_an_error(
+    web_workspace, tmp_path, extra, output
+):
+    cargo = tmp_path / "bin" / "cargo"
+    _write(cargo, f"#!/bin/sh\nprintf '%s\\n' '{output}'\n")
+    cargo.chmod(0o755)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ADAPTER),
+            f"crates/alpha_dir/tests/web/alpha.rs {extra}",
+            str(web_workspace),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CARGO": str(cargo)},
+    )
+
+    assert json.loads(proc.stdout)["failed"] == 0
+
+
 def test_module_filter_that_runs_no_tests_is_an_error_naming_the_binary(
     web_workspace, tmp_path
 ):
