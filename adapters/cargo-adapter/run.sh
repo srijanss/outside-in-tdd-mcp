@@ -257,12 +257,39 @@ def _translate_target(
             translated.extend(flags)
             path_calls.append(flags)
     uncovered = _uncovered(path_calls, rest) if path_calls else None
-    calls = [translated] if uncovered is None else [*uncovered, rest]
     modules = [flags for flags in path_calls if len(flags) == 5]
+    if uncovered is None and len(modules) > 1:
+        # Cargo takes one name filter per call: one call per test-file path.
+        uncovered = _path_calls_with_shared_options(path_calls, rest)
+        calls = [*uncovered, rest] if rest and _selects(rest) else uncovered
+    else:
+        calls = [translated] if uncovered is None else [*uncovered, rest]
     return [
         ([*call, *harness], [flags for flags in modules if _contains(call, flags)])
         for call in calls
     ]
+
+
+def _selects(tokens: list[str]) -> bool:
+    """Whether ``tokens`` pick what to run (a selector or a name filter)."""
+    return any(
+        option in SELECTORS or not option.startswith("-")
+        for option, _, _ in _cargo_options(tokens)
+    )
+
+
+def _path_calls_with_shared_options(
+    path_calls: list[list[str]], rest: list[str]
+) -> list[list[str]]:
+    """Each test-file path's flags plus ``rest``'s options that don't select
+    what runs."""
+    shared = [
+        token
+        for option, _, written in _cargo_options(rest)
+        if option.startswith("-") and option not in SELECTORS
+        for token in written
+    ]
+    return [[*flags, *shared] for flags in path_calls]
 
 
 def _contains(call: list[str], flags: list[str]) -> bool:

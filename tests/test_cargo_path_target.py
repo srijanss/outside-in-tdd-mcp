@@ -206,6 +206,35 @@ def test_nested_module_files_map_to_their_module_path(web_workspace, tmp_path):
     ]
 
 
+def test_several_module_files_run_one_cargo_call_each(web_workspace, tmp_path):
+    cargo = tmp_path / "bin" / "cargo"
+    _write(
+        cargo,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARGS_FILE\"\n"
+        "printf '%s\\n' 'test result: ok. 1 passed; 0 failed; 0 ignored;'\n",
+    )
+    cargo.chmod(0o755)
+    args_file = tmp_path / "calls.txt"
+    base = "crates/alpha_dir/tests/web/"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ADAPTER),
+            f"{base}alpha.rs {base}nested/beta.rs --release",
+            str(web_workspace),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CARGO": str(cargo), "ARGS_FILE": str(args_file)},
+    )
+
+    assert json.loads(proc.stdout)["passed"] == 2
+    assert args_file.read_text().splitlines() == [
+        "test -p alpha-pkg --test web alpha:: --release",
+        "test -p alpha-pkg --test web nested::beta:: --release",
+    ]
+
+
 def test_module_filter_that_runs_no_tests_is_an_error_naming_the_binary(
     web_workspace, tmp_path
 ):
