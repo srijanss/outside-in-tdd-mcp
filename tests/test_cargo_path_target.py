@@ -176,3 +176,61 @@ def test_existing_unmappable_rs_path_is_rejected_with_guidance(workspace, tmp_pa
     assert "-p <crate> --test <name>" in message
     assert "test-name filter" in message
     assert not args_file.exists()
+
+
+@pytest.fixture
+def web_workspace(workspace):
+    web = workspace / "crates" / "alpha_dir" / "tests" / "web"
+    _write(web / "main.rs", "mod alpha;\nmod nested;\nmod helper;\n")
+    _write(web / "alpha.rs")
+    _write(web / "helper.rs")
+    _write(web / "nested" / "mod.rs", "mod beta;\n")
+    _write(web / "nested" / "beta.rs")
+    return workspace
+
+
+def test_module_file_maps_to_its_binary_and_a_name_filter(web_workspace, tmp_path):
+    args = run_cargo_args(web_workspace, tmp_path, "crates/alpha_dir/tests/web/alpha.rs")
+
+    assert args == ["test", "-p", "alpha-pkg", "--test", "web", "alpha::"]
+
+
+def test_nested_module_files_map_to_their_module_path(web_workspace, tmp_path):
+    base = "crates/alpha_dir/tests/web/nested/"
+
+    assert run_cargo_args(web_workspace, tmp_path, base + "beta.rs") == [
+        "test", "-p", "alpha-pkg", "--test", "web", "nested::beta::",
+    ]
+    assert run_cargo_args(web_workspace, tmp_path, base + "mod.rs") == [
+        "test", "-p", "alpha-pkg", "--test", "web", "nested::",
+    ]
+
+
+def test_module_filter_that_runs_no_tests_is_an_error_naming_the_binary(
+    web_workspace, tmp_path
+):
+    cargo = tmp_path / "bin" / "cargo"
+    _write(
+        cargo,
+        "#!/bin/sh\nprintf '%s\\n' 'running 0 tests'\n"
+        "printf '%s\\n' 'test result: ok. 0 passed; 0 failed; 0 ignored; "
+        "0 measured; 1 filtered out; finished in 0.00s'\n",
+    )
+    cargo.chmod(0o755)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ADAPTER),
+            "crates/alpha_dir/tests/web/helper.rs",
+            str(web_workspace),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CARGO": str(cargo)},
+    )
+
+    result = json.loads(proc.stdout)
+    assert (result["passed"], result["failed"]) == (0, 1)
+    message = result["failures"][0]["message"]
+    assert "helper::" in message
+    assert "-p alpha-pkg --test web" in message

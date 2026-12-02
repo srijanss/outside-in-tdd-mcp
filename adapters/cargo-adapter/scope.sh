@@ -144,6 +144,22 @@ def owning_crate(rel, dirs):
     return best
 
 
+def module_target(root, crate, rel):
+    """(test binary, name filter) when ``rel`` is a module file of a
+    ``tests/<dir>/main.rs`` binary of ``crate``, else None."""
+    parts = rel[len(crate) :].strip("/").split("/") if crate else rel.split("/")
+    if len(parts) < 3 or parts[0] != "tests" or not parts[-1].endswith(".rs"):
+        return None
+    if not os.path.isfile(os.path.join(root, crate, "tests", parts[1], "main.rs")):
+        return None
+    module = [*parts[2:-1], parts[-1][: -len(".rs")]]
+    if module[-1] == "mod":
+        module.pop()
+    if not module or module == ["main"]:
+        return None
+    return parts[1], "::".join(module) + "::"
+
+
 def scope(root, changed):
     root_manifest = os.path.join(root, "Cargo.toml")
     if not os.path.isfile(root_manifest):
@@ -161,6 +177,8 @@ def scope(root, changed):
                 dependents[dependency].add(names[crate])
 
     selected = set()
+    modules = []
+    other_changes = False
     for rel in changed:
         rel = os.path.normpath(rel)
         name = os.path.basename(rel)
@@ -172,6 +190,23 @@ def scope(root, changed):
         if crate is None:
             return None
         selected.add(names[crate])
+        module = module_target(root, crate, rel)
+        if module is None:
+            other_changes = True
+        else:
+            modules.append(module)
+
+    # Only module files of one test binary changed: run just those modules.
+    if modules and not other_changes and len(selected) == 1:
+        binaries = {binary for binary, _ in modules}
+        if len(binaries) == 1:
+            (name,) = selected
+            filters = sorted({module_filter for _, module_filter in modules})
+            scope_flags = f"-p {shlex.quote(name)} --test {shlex.quote(binaries.pop())}"
+            return " ".join(
+                [scope_flags, shlex.quote(filters[0])]
+                + (["--"] + [shlex.quote(f) for f in filters[1:]] if filters[1:] else [])
+            )
 
     # Changed mode: only the changed crates, not their dependents.
     pending = [] if changed_mode() else list(selected)

@@ -94,11 +94,39 @@ def _path_to_test_flags(token: str, project_root: str) -> list[str] | None:
     elif len(parts) >= 2 and parts[-2] == "tests":
         test_name, crate_dir = path.stem, path.parents[1]
     else:
-        raise UnmappablePath(token)
+        module = _module_binary(parts, Path(project_root))
+        if module is None:
+            raise UnmappablePath(token)
+        crate_dir, test_name, module_filter = module
+        package = _package_name(crate_dir / "Cargo.toml")
+        if package is None:
+            raise UnmappablePath(token)
+        return ["-p", package, "--test", test_name, module_filter]
     package = _package_name(crate_dir / "Cargo.toml")
     if package is None:
         raise UnmappablePath(token)
     return ["-p", package, "--test", test_name]
+
+
+def _module_binary(
+    parts: tuple[str, ...], project_root: Path
+) -> tuple[Path, str, str] | None:
+    """(crate dir, test binary, name filter) for a module file of a
+    ``tests/<dir>/main.rs`` binary, e.g. ``tests/web/a/b.rs`` -> ``a::b::``."""
+    for index in range(len(parts) - 3, -1, -1):
+        if parts[index] != "tests":
+            continue
+        binary = parts[index + 1]
+        if not (project_root.joinpath(*parts[: index + 2], "main.rs")).is_file():
+            continue
+        module = [*parts[index + 2 : -1], Path(parts[-1]).stem]
+        if module[-1] == "mod":
+            module.pop()
+        if not module:
+            return None
+        crate_dir = project_root.joinpath(*parts[:index])
+        return crate_dir, binary, "::".join(module) + "::"
+    return None
 
 
 # Cargo options whose next token is their value, never a positional target.
@@ -195,8 +223,11 @@ def _uncovered(
     return [[*call, *shared] for call in uncovered]
 
 
-def _translate_target(tokens: list[str], project_root: str) -> list[list[str]]:
-    """The argument lists of the ``cargo test`` calls that run ``tokens``.
+def _translate_target(
+    tokens: list[str], project_root: str
+) -> list[tuple[list[str], list[list[str]]]]:
+    """The ``cargo test`` calls that run ``tokens``, each as its argument list
+    and the module-filter flags (``-p <package> --test <bin> <module>::``) in it.
 
     One call, unless a package selector sits next to test-file paths: a
     path's ``--test`` would narrow every selected package to that one binary,
@@ -227,7 +258,18 @@ def _translate_target(tokens: list[str], project_root: str) -> list[list[str]]:
             path_calls.append(flags)
     uncovered = _uncovered(path_calls, rest) if path_calls else None
     calls = [translated] if uncovered is None else [*uncovered, rest]
-    return [[*call, *harness] for call in calls]
+    modules = [flags for flags in path_calls if len(flags) == 5]
+    return [
+        ([*call, *harness], [flags for flags in modules if _contains(call, flags)])
+        for call in calls
+    ]
+
+
+def _contains(call: list[str], flags: list[str]) -> bool:
+    return any(
+        call[start : start + len(flags)] == flags
+        for start in range(len(call) - len(flags) + 1)
+    )
 
 
 def _unmappable_message(token: str) -> str:
@@ -265,6 +307,25 @@ def _run_cargo(
     return passed, failed, failures, raw_output
 
 
+def _no_module_tests_error(
+    modules: list[list[str]],
+    result: tuple[int, int, list[dict[str, str]], str],
+) -> tuple[int, int, list[dict[str, str]], str]:
+    """Turn a run of a module filter that ran no tests into a failure that
+    names the binary to run instead."""
+    passed, failed, failures, raw_output = result
+    if not modules or passed or failed:
+        return result
+    package, binary, module_filter = modules[0][1], modules[0][3], modules[0][4]
+    message = (
+        f"No tests ran for the module filter {module_filter} in test binary "
+        f"{binary}: the module has no tests of its own, or it is declared "
+        f"under another name. Run the whole binary instead: "
+        f"-p {package} --test {binary}"
+    )
+    return 0, 1, [{"name": "cargo", "message": message}], raw_output
+
+
 def main() -> int:
     test_target = sys.argv[1] if len(sys.argv) > 1 else ""
     project_root = sys.argv[2] if len(sys.argv) > 2 else "."
@@ -290,7 +351,10 @@ def main() -> int:
             )
         )
         return 0
-    results = [_run_cargo(cargo_args, project_root) for cargo_args in calls]
+    results = [
+        _no_module_tests_error(modules, _run_cargo(cargo_args, project_root))
+        for cargo_args, modules in calls
+    ]
     duration_ms = int((time.monotonic() - start) * 1000)
     passed, failed, failures, outputs = zip(*results)
 

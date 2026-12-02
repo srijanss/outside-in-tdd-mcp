@@ -214,6 +214,22 @@ def test_changed_mode_keeps_null_for_global_files_and_skips_docs_only(tmp_path):
     assert scope(tmp_path, "README.md") is None
 
 
+def test_a_changed_module_file_of_a_test_binary_scopes_to_its_module_tests(tmp_path):
+    write(
+        tmp_path,
+        {
+            **DEPENDENT_WORKSPACE,
+            "crates/a/tests/web/main.rs": "mod alpha;\n",
+            "crates/a/tests/web/alpha.rs": "",
+        },
+    )
+    for mode in (None, "changed"):
+        assert (
+            scope(tmp_path, "crates/a/tests/web/alpha.rs", mode=mode)
+            == "-p a --test web alpha::"
+        ), mode
+
+
 # Records each call's arguments as one line, then answers per call: a --test
 # run and a suite run report different counts so their sums can be told apart.
 SPLIT_FAKE_CARGO = """#!/bin/sh
