@@ -293,15 +293,18 @@ MODULE_FILTER_RE = re.compile(r"^\w+(?:::\w+)*::$")
 def _module_filter(cargo_args: list[str]) -> tuple[str, str, str] | None:
     """(package, binary, filter) when the call runs ``--test <binary>`` with a
     module name filter (``a::b::``), whether written out or from a path."""
-    package = "<package>"
-    for index, token in enumerate(cargo_args):
-        if token in ("-p", "--package") and index + 1 < len(cargo_args):
-            package = cargo_args[index + 1]
-        if token != "--test" or index + 2 >= len(cargo_args):
-            continue
-        if MODULE_FILTER_RE.match(cargo_args[index + 2]):
-            return package, cargo_args[index + 1], cargo_args[index + 2]
-    return None
+    own = cargo_args[: cargo_args.index("--")] if "--" in cargo_args else cargo_args
+    package, binary, module_filter = "<package>", None, None
+    for option, value, _ in _cargo_options(own):
+        if option in ("-p", "--package"):
+            package = value
+        elif option == "--test":
+            binary = value
+        elif MODULE_FILTER_RE.match(option):
+            module_filter = option
+    if binary is None or module_filter is None:
+        return None
+    return package, binary, module_filter
 
 
 def _unmappable_message(token: str) -> str:

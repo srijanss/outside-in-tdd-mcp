@@ -265,10 +265,18 @@ def test_module_filter_that_lists_builds_or_only_ignores_is_not_an_error(
     assert json.loads(proc.stdout)["failed"] == 0
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        "-p alpha-pkg --test web helper::",  # the form scope.sh emits
+        "-p alpha-pkg --test web --release helper::",
+        "-p alpha-pkg helper:: --test web",
+        "-p alpha-pkg --test=web helper::",
+    ],
+)
 def test_written_out_module_filter_that_runs_no_tests_is_an_error_naming_the_binary(
-    web_workspace, tmp_path
+    web_workspace, tmp_path, target
 ):
-    # The form scope.sh emits for a changed module file.
     cargo = tmp_path / "bin" / "cargo"
     _write(
         cargo,
@@ -279,7 +287,7 @@ def test_written_out_module_filter_that_runs_no_tests_is_an_error_naming_the_bin
         [
             sys.executable,
             str(ADAPTER),
-            "-p alpha-pkg --test web helper::",
+            target,
             str(web_workspace),
         ],
         capture_output=True,
