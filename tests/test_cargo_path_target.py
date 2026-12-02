@@ -265,6 +265,33 @@ def test_module_filter_that_lists_builds_or_only_ignores_is_not_an_error(
     assert json.loads(proc.stdout)["failed"] == 0
 
 
+def test_written_out_module_filter_that_runs_no_tests_is_an_error_naming_the_binary(
+    web_workspace, tmp_path
+):
+    # The form scope.sh emits for a changed module file.
+    cargo = tmp_path / "bin" / "cargo"
+    _write(
+        cargo,
+        "#!/bin/sh\nprintf '%s\\n' 'test result: ok. 0 passed; 0 failed; 0 ignored;'\n",
+    )
+    cargo.chmod(0o755)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ADAPTER),
+            "-p alpha-pkg --test web helper::",
+            str(web_workspace),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CARGO": str(cargo)},
+    )
+
+    result = json.loads(proc.stdout)
+    assert (result["passed"], result["failed"]) == (0, 1)
+    assert "-p alpha-pkg --test web" in result["failures"][0]["message"]
+
+
 def test_module_filter_that_runs_no_tests_is_an_error_naming_the_binary(
     web_workspace, tmp_path
 ):

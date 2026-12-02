@@ -223,15 +223,13 @@ def _uncovered(
     return [[*call, *shared] for call in uncovered]
 
 
-def _translate_target(
-    tokens: list[str], project_root: str
-) -> list[tuple[list[str], list[list[str]]]]:
-    """The ``cargo test`` calls that run ``tokens``, each as its argument list
-    and the module-filter flags (``-p <package> --test <bin> <module>::``) in it.
+def _translate_target(tokens: list[str], project_root: str) -> list[list[str]]:
+    """The argument lists of the ``cargo test`` calls that run ``tokens``.
 
-    One call, unless a package selector sits next to test-file paths: a
-    path's ``--test`` would narrow every selected package to that one binary,
-    so then each path and the remaining tokens run separately.
+    One call, unless a package selector sits next to test-file paths (a
+    path's ``--test`` would narrow every selected package to that one binary)
+    or several module files are given (cargo takes one name filter per call):
+    then each path and the remaining tokens run separately.
     """
     translated: list[str] = []
     path_calls: list[list[str]] = []
@@ -264,10 +262,7 @@ def _translate_target(
         calls = [*uncovered, rest] if rest and _selects(rest) else uncovered
     else:
         calls = [translated] if uncovered is None else [*uncovered, rest]
-    return [
-        ([*call, *harness], [flags for flags in modules if _contains(call, flags)])
-        for call in calls
-    ]
+    return [[*call, *harness] for call in calls]
 
 
 def _selects(tokens: list[str]) -> bool:
@@ -292,11 +287,21 @@ def _path_calls_with_shared_options(
     return [[*flags, *shared] for flags in path_calls]
 
 
-def _contains(call: list[str], flags: list[str]) -> bool:
-    return any(
-        call[start : start + len(flags)] == flags
-        for start in range(len(call) - len(flags) + 1)
-    )
+MODULE_FILTER_RE = re.compile(r"^\w+(?:::\w+)*::$")
+
+
+def _module_filter(cargo_args: list[str]) -> tuple[str, str, str] | None:
+    """(package, binary, filter) when the call runs ``--test <binary>`` with a
+    module name filter (``a::b::``), whether written out or from a path."""
+    package = "<package>"
+    for index, token in enumerate(cargo_args):
+        if token in ("-p", "--package") and index + 1 < len(cargo_args):
+            package = cargo_args[index + 1]
+        if token != "--test" or index + 2 >= len(cargo_args):
+            continue
+        if MODULE_FILTER_RE.match(cargo_args[index + 2]):
+            return package, cargo_args[index + 1], cargo_args[index + 2]
+    return None
 
 
 def _unmappable_message(token: str) -> str:
@@ -341,18 +346,18 @@ NON_RUNNING_OPTIONS = frozenset({"--no-run", "--list"})
 
 def _no_module_tests_error(
     cargo_args: list[str],
-    modules: list[list[str]],
     result: tuple[int, int, list[dict[str, str]], str],
 ) -> tuple[int, int, list[dict[str, str]], str]:
     """Turn a run of a module filter that ran no tests into a failure that
     names the binary to run instead. A call that only builds or lists tests,
     or whose matching tests are all ignored, ran none by design."""
     passed, failed, failures, raw_output = result
-    if not modules or passed or failed or NON_RUNNING_OPTIONS & set(cargo_args):
+    module = _module_filter(cargo_args)
+    if module is None or passed or failed or NON_RUNNING_OPTIONS & set(cargo_args):
         return result
     if any(int(ignored) for ignored in IGNORED_RE.findall(raw_output)):
         return result
-    package, binary, module_filter = modules[0][1], modules[0][3], modules[0][4]
+    package, binary, module_filter = module
     message = (
         f"No tests ran for the module filter {module_filter} in test binary "
         f"{binary}: the module has no tests of its own, or it is declared "
@@ -388,10 +393,8 @@ def main() -> int:
         )
         return 0
     results = [
-        _no_module_tests_error(
-            cargo_args, modules, _run_cargo(cargo_args, project_root)
-        )
-        for cargo_args, modules in calls
+        _no_module_tests_error(cargo_args, _run_cargo(cargo_args, project_root))
+        for cargo_args in calls
     ]
     duration_ms = int((time.monotonic() - start) * 1000)
     passed, failed, failures, outputs = zip(*results)
