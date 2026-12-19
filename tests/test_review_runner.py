@@ -604,6 +604,14 @@ def test_a_permanent_bad_request_is_not_retried(repo, message):
     assert result["status"] == "failed" and len(runner.calls) == 1
 
 
+@pytest.mark.parametrize("delays", [[float("inf")], [-1], ["5"], 30])
+def test_invalid_retry_delays_are_a_config_error(delays):
+    from core.reviewers import ReviewerConfigError, retry_delays
+
+    with pytest.raises(ReviewerConfigError):
+        retry_delays({"reviewers": {"retryDelaysSeconds": delays}})
+
+
 def test_empty_retry_delays_turn_retries_off(repo):
     result, runner = run_review(
         repo, [pi_error(BAD_REQUEST), findings_reply()],

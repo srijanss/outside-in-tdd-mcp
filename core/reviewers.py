@@ -1,4 +1,5 @@
 import json
+import math
 import re
 
 
@@ -148,7 +149,10 @@ def retry_delays(config: dict | None) -> list[float]:
     if configured is None:
         return list(DEFAULT_RETRY_DELAYS_SECONDS)
     if not isinstance(configured, list) or not all(
-        isinstance(n, (int, float)) and not isinstance(n, bool) and n >= 0
+        isinstance(n, (int, float))
+        and not isinstance(n, bool)
+        and math.isfinite(n)
+        and n >= 0
         for n in configured
     ):
         raise ReviewerConfigError(
