@@ -101,6 +101,33 @@ def test_the_review_prompt_with_the_diff_is_passed_to_the_runner_as_stdin_not_ar
     assert not any("+++ b/b.py" in arg for arg in seen["argv"])
 
 
+def test_the_review_diff_names_a_deleted_file_without_its_lines(repo):
+    (repo / "gone.py").write_text("secret_line_one\nsecret_line_two\n")
+    (repo / "kept.py").write_text("old_line\n")
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+        "commit", "-q", "-m", "base")
+    first = git(repo, "rev-parse", "HEAD")
+    git(repo, "rm", "-q", "gone.py")
+    (repo / "kept.py").write_text("new_line\n")
+    git(repo, "add", "kept.py")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+        "commit", "-q", "-m", "delete and edit")
+    seen = {}
+
+    def runner(argv, cwd, stdin):
+        seen["stdin"] = stdin
+        return findings_reply()
+
+    manager = make_manager(repo, runner)
+    manager.await_result(manager.start(f"{first}..HEAD"), timeout=10)
+
+    assert "gone.py" in seen["stdin"]
+    assert "secret_line_one" not in seen["stdin"]
+    assert "secret_line_two" not in seen["stdin"]
+    assert "+new_line" in seen["stdin"]
+
+
 @pytest.mark.parametrize(
     "reply, expected_error",
     [

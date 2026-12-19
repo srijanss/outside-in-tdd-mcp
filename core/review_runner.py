@@ -196,7 +196,8 @@ class ReviewManager:
                 f"(HEAD is {base[:7]}) — commit the fixes first."
             )
         diff = subprocess.run(
-            ["git", "diff", f"{base}..{resolved['head']}"],
+            # -D: a deleted file shows only its header, not its whole text.
+            ["git", "diff", "--irreversible-delete", f"{base}..{resolved['head']}"],
             cwd=self.project_root,
             check=True,
             capture_output=True,
