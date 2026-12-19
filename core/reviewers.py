@@ -112,6 +112,48 @@ def is_quota_or_access_error(message: str) -> bool:
     return bool(QUOTA_OR_ACCESS_ERROR.search(message))
 
 
+# Reviewer failures worth another try on the same model: the provider or the
+# connection hiccuped, and the same review succeeds when repeated.
+TRANSIENT_ERROR = re.compile(
+    r"did not finish cleanly|\b400\b|bad request|\b5\d\d\b|overloaded|"
+    r"connection (?:reset|refused|closed|error)|econnreset|socket hang up|"
+    r"timed? ?out|timeout",
+    re.IGNORECASE,
+)
+CONTEXT_WINDOW_ERROR = re.compile(r"exceeds the context window", re.IGNORECASE)
+
+DEFAULT_RETRY_DELAYS_SECONDS = [30, 120]
+
+
+def is_transient_error(message: str) -> bool:
+    """Whether a reviewer-reported failure looks transient. Quota/access
+    errors go to fallbackModels instead; context-window and local system
+    errors fail the same way every time."""
+    if LOCAL_SYSTEM_ERROR.search(message) or CONTEXT_WINDOW_ERROR.search(message):
+        return False
+    if QUOTA_OR_ACCESS_ERROR.search(message):
+        return False
+    return bool(TRANSIENT_ERROR.search(message))
+
+
+def retry_delays(config: dict | None) -> list[float]:
+    """Seconds to wait before each retry of a transient failure
+    (reviewers.retryDelaysSeconds; [] turns retries off)."""
+    reviewers = (config or {}).get("reviewers") or {}
+    configured = reviewers.get("retryDelaysSeconds")
+    if configured is None:
+        return list(DEFAULT_RETRY_DELAYS_SECONDS)
+    if not isinstance(configured, list) or not all(
+        isinstance(n, (int, float)) and not isinstance(n, bool) and n >= 0
+        for n in configured
+    ):
+        raise ReviewerConfigError(
+            "reviewers.retryDelaysSeconds must be a list of non-negative "
+            f"numbers, got {json.dumps(configured)}"
+        )
+    return list(configured)
+
+
 def fallback_models(config: dict | None, model: str | None) -> list[str]:
     """reviewers.fallbackModels to try, in order, after ``model`` fails on a
     quota/access error: itself and models outside allowedModels skipped."""

@@ -1,5 +1,6 @@
 import subprocess
 import threading
+import time
 import uuid
 from contextlib import nullcontext
 from pathlib import Path
@@ -17,6 +18,8 @@ from core.reviewers import (
     build_reviewer_command,
     fallback_models,
     is_quota_or_access_error,
+    is_transient_error,
+    retry_delays,
 )
 
 
@@ -120,7 +123,9 @@ class ReviewManager:
         findings_lock=nullcontext,
         rounds_path=None,
         load_features=lambda: [],
+        sleep=time.sleep,
     ):
+        self.sleep = sleep
         # The feature ledger, read afresh for each review's prompt.
         self.load_features = load_features
         self.project_root = project_root
@@ -284,11 +289,32 @@ class ReviewManager:
         }
 
     def _review_with_retry(self, command) -> list[dict]:
+        """One review, tried again on the same model after a transient
+        reviewer failure (waits from reviewers.retryDelaysSeconds)."""
+        delays = retry_delays(self.config)
+        errors: list[str] = []
+        while True:
+            try:
+                return self._review_with_parse_retry(command)
+            except Exception as exc:
+                errors.append(str(exc))
+                transient = isinstance(exc, REVIEWER_ERRORS) and is_transient_error(
+                    str(exc)
+                )
+                if not (transient and delays):
+                    if len(errors) == 1:
+                        raise
+                    listed = "; ".join(
+                        f"try {n}: {e}" for n, e in enumerate(errors, 1)
+                    )
+                    raise ReviewerProcessError(listed) from exc
+                self.sleep(delays.pop(0))
+
+    def _review_with_parse_retry(self, command) -> list[dict]:
         try:
             return self._review_once(command)
         except FindingsParseError:
             # Models occasionally botch the JSON; one retry is cheap.
-            # Pi-level failures are not retried.
             return self._review_once(command)
 
     def _review_once(self, command) -> list[dict]:

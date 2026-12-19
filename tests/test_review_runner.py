@@ -56,6 +56,7 @@ def repo(tmp_path):
 
 def make_manager(repo, runner, config=None):
     return ReviewManager(
+        sleep=lambda seconds: None,
         project_root=str(repo),
         findings_path=str(repo / ".tdd-review-findings.json"),
         config=config or {},
@@ -417,8 +418,10 @@ def claude_error(message):
                        "result": message})
 
 
+# Retries off: these tests are about which errors move on to the next model.
 FALLBACK_CONFIG = {"reviewers": {"default": {"model": "m/a"},
-                                 "fallbackModels": ["m/a", "m/b"]}}
+                                 "fallbackModels": ["m/a", "m/b"],
+                                 "retryDelaysSeconds": []}}
 
 
 @pytest.mark.parametrize(
@@ -549,3 +552,54 @@ def test_a_provider_permission_denied_error_falls_back_to_the_next_model(repo):
 
     assert len(seen) == 2
     assert result["status"] == "done"
+
+
+BAD_REQUEST = "OpenAI API error (400): Bad Request"
+
+
+def run_review(repo, replies, config=None, sleep=None):
+    first = commit(repo, "a.py")
+    commit(repo, "b.py")
+    runner = counting_runner(*replies)
+    manager = make_manager(repo, runner, config=config)
+    if sleep:
+        manager.sleep = sleep
+    result = manager.await_result(manager.start(f"{first}..HEAD"), timeout=10)
+    return result, runner
+
+
+def test_a_transient_reviewer_error_is_retried_on_the_same_model(repo):
+    result, runner = run_review(
+        repo, [pi_error(BAD_REQUEST), findings_reply(FINDING)])
+
+    assert result["status"] == "done" and len(runner.calls) == 2
+    assert runner.calls[0] == runner.calls[1]
+
+
+def test_every_transient_try_failing_lists_each_error(repo):
+    result, runner = run_review(repo, [pi_error(BAD_REQUEST)] * 3)
+
+    assert result["status"] == "failed" and len(runner.calls) == 3
+    assert result["error"].count(BAD_REQUEST) == 3
+
+
+def test_a_context_window_error_is_not_retried(repo):
+    result, runner = run_review(
+        repo, [pi_error("400 prompt exceeds the context window"), findings_reply()])
+
+    assert result["status"] == "failed" and len(runner.calls) == 1
+
+
+def test_empty_retry_delays_turn_retries_off(repo):
+    result, runner = run_review(
+        repo, [pi_error(BAD_REQUEST), findings_reply()],
+        config={"reviewers": {"retryDelaysSeconds": []}})
+
+    assert result["status"] == "failed" and len(runner.calls) == 1
+
+
+def test_retries_wait_30_then_120_seconds_by_default(repo):
+    waits = []
+    run_review(repo, [pi_error(BAD_REQUEST)] * 3, sleep=waits.append)
+
+    assert waits == [30, 120]
