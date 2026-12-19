@@ -120,7 +120,11 @@ TRANSIENT_ERROR = re.compile(
     r"timed? ?out|timeout",
     re.IGNORECASE,
 )
-CONTEXT_WINDOW_ERROR = re.compile(r"exceeds the context window", re.IGNORECASE)
+CONTEXT_WINDOW_ERROR = re.compile(
+    r"exceeds the context window|context[ _]length|maximum context|"
+    r"context[ _]window|too many tokens|invalid[ _]request[ _]error",
+    re.IGNORECASE,
+)
 
 DEFAULT_RETRY_DELAYS_SECONDS = [30, 120]
 

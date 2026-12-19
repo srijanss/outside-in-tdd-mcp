@@ -590,6 +590,20 @@ def test_a_context_window_error_is_not_retried(repo):
     assert result["status"] == "failed" and len(runner.calls) == 1
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "400 maximum context length is 128000 tokens",
+        "400 context_length_exceeded",
+        "400 invalid_request_error: unsupported parameter",
+    ],
+)
+def test_a_permanent_bad_request_is_not_retried(repo, message):
+    result, runner = run_review(repo, [pi_error(message), findings_reply()])
+
+    assert result["status"] == "failed" and len(runner.calls) == 1
+
+
 def test_empty_retry_delays_turn_retries_off(repo):
     result, runner = run_review(
         repo, [pi_error(BAD_REQUEST), findings_reply()],
