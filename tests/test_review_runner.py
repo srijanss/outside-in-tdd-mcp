@@ -612,6 +612,36 @@ def test_invalid_retry_delays_are_a_config_error(delays):
         retry_delays({"reviewers": {"retryDelaysSeconds": delays}})
 
 
+@pytest.mark.parametrize(
+    "second_error, models",
+    [
+        # Transient, then a quota error: the next model takes over.
+        (pi_error("429 rate limit exceeded"), ["m/a", "m/a", "m/b"]),
+        # Transient, then a local failure: no other model could fix it.
+        (pi_error("[Errno 28] No space left on device"), ["m/a", "m/a"]),
+    ],
+)
+def test_a_transient_error_then_another_failure_falls_back_only_for_quota(
+    repo, second_error, models
+):
+    first = commit(repo, "a.py")
+    commit(repo, "b.py")
+    replies = [pi_error(BAD_REQUEST), second_error, findings_reply()]
+    calls = []
+
+    def runner(argv, cwd, stdin):
+        calls.append(argv[argv.index("--model") + 1])
+        return replies.pop(0)
+
+    config = {"reviewers": {"default": {"model": "m/a"},
+                            "fallbackModels": ["m/b"]}}
+    manager = make_manager(repo, runner, config=config)
+    result = manager.await_result(manager.start(f"{first}..HEAD"), timeout=10)
+
+    assert calls == models
+    assert result["status"] == ("done" if len(models) == 3 else "failed")
+
+
 def test_empty_retry_delays_turn_retries_off(repo):
     result, runner = run_review(
         repo, [pi_error(BAD_REQUEST), findings_reply()],
