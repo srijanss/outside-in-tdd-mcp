@@ -6,13 +6,13 @@
   "reviewers": {
     "default": {
       "reviewer": "pi",
-      "model": "openai/gpt-6.1-sol",
+      "model": "openai/gpt-6.2-sol",
       "thinking": "medium"
     },
     "allowedModels": [
       "openai/gpt-6-astra",
-      "openai/gpt-6.1-sol",
-      "openai/gpt-6.1-terra",
+      "openai/gpt-6.2-sol",
+      "openai/gpt-6.2-terra",
       "opus",
       "sonnet",
       "haiku"
