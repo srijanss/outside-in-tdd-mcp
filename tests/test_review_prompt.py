@@ -92,3 +92,10 @@ def test_an_ordinary_feature_prompt_asks_about_weakened_tests_and_edge_cases():
     assert "existing tests that were weakened, skipped or deleted" in prompt
     assert "without the feature's intended change calling for it" in prompt
     assert "deliberately changed that behaviour is not a finding" in prompt
+
+
+def test_the_missing_tests_category_rules_out_tests_of_no_behaviour():
+    prompt = build_review_prompt(DIFF, categories=["missing-tests"])
+
+    assert "never ask for one that checks styling" in prompt
+    assert "unless a security or policy guard needs it" in prompt

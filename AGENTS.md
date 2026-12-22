@@ -1,5 +1,10 @@
 # Project instructions
 
+## Tests: what to test
+
+Follow `core/docs/what-to-test.md`. Exact wording of a skill, doc or prompt is
+pinned only where an agent or a program depends on that phrase.
+
 ## Git
 
 ## Research checkpoints

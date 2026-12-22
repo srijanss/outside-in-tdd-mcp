@@ -14,7 +14,9 @@ For each feature, in order:
    the start SHA: `git rev-parse HEAD`.
 2. Implement it with the `tdd-start` flow (`tdd-start-verify` if `--verify`
    was given), resolving the feature name, test target and `targetFiles` as
-   that skill describes.
+   that skill describes. Read `.agents/docs/what-to-test.md` first: a
+   change with no behaviour to test gets no new test, and starts with
+   `init_feature(kind="refactor")` instead of a RED.
 3. When `complete_feature` succeeds, commit the work (one or more commits).
 4. Read `.agents/docs/review-loop.md` and follow it with `<start>` = the SHA
    from step 1. Pass the reviewer options through.

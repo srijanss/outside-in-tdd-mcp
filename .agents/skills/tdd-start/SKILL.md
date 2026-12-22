@@ -54,6 +54,10 @@ each checkpoint should be explicitly confirmed before `verify()` is called.
 
 ## The cycle
 
+Before writing a test, read `.agents/docs/what-to-test.md` and follow it: a
+change with no behaviour to test gets no new test, and starts with
+`init_feature(kind="refactor")` instead of a RED.
+
 Work through the phases using the server's tools at each step, actually
 writing the corresponding file changes alongside each call (the tools are
 phase checkpoints, not file writers):

@@ -26,7 +26,11 @@ CATEGORY_DESCRIPTIONS = {
         "edge cases and error/exception paths; existing tests that were "
         "weakened, skipped or deleted without the feature's intended change "
         "calling for it (a test updated because the feature deliberately "
-        "changed that behaviour is not a finding)."
+        "changed that behaviour is not a finding). Ask for a test only when "
+        "behaviour someone relies on could break unnoticed; never ask for one "
+        "that checks styling, class names, markup, wording, trivial "
+        "declarations or the text of a source file, unless a security or "
+        "policy guard needs it. Report a new test that only does that."
     ),
     "security": (
         "injection, secret/credential leakage, unsafe subprocess or "

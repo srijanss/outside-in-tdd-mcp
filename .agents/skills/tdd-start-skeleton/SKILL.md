@@ -43,6 +43,10 @@ implementation file(s) the base-level cycle will write directly —
 `write_code` will be blocked for anything outside that set (see IMPLEMENT
 below).
 
+Before writing a test, read `.agents/docs/what-to-test.md` and follow it: a
+change with no behaviour to test gets no new test, and starts with
+`init_feature(kind="refactor")` instead of a RED.
+
 For the RED phase, use `write_test_skeleton(testName)` instead of
 `write_test` — stub the test function(s) with TODO comments describing the
 cases to cover, but don't fill in real assertions yet. Write that skeleton

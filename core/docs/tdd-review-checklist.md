@@ -41,7 +41,9 @@ concrete findings:
   combined in one call. It flags missing tests/edge cases, missing error
   or exception cases (an error return, raised exception, or failure
   branch that exists in the code but has no test asserting on it), and
-  bugs. Its output is candidates only and must be verified before being
+  bugs. Don't ask for a test of styling, class names, wording, trivial
+  declarations or source text; see `.agents/docs/what-to-test.md`. Its
+  output is candidates only and must be verified before being
   reported as a finding — drop anything that doesn't hold up. Fall back to
   the `code-review` skill or a manual read if the subagent is unavailable.
 
