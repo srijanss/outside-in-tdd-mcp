@@ -63,7 +63,7 @@ findings or rounds files directly.
 Every unattended review must cover all four checklist categories, not only the review-only procedure's default two (bugs and missing tests):
 
 1. **Bugs**: logic errors, wrong conditions, unhandled states.
-2. **Missing tests**: edge cases and error/exception paths.
+2. **Missing tests**: only for the main path of new or changed behaviour, a refusal or error a person can meet, a real bug the change fixes, or a rare case where a mistake loses or corrupts data, leaks a secret, lets in someone who should not be, or moves money; not for behaviour tested at another level, unless this level can break it in its own way. Weakened, skipped or deleted tests the intended change doesn't call for, and new tests that only check styling or wording, are still reported. A rare-case bug is still a `bugs` finding.
 3. **Security issues or leaks**: injection, secret/credential leakage, unsafe subprocess or file-path handling.
 4. **Performance issues**: redundant I/O or subprocess calls, avoidable O(n^2) work.
 

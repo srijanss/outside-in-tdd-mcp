@@ -25,7 +25,7 @@ Ask, via a structured multi-select choice tool if one is available
 such a tool and it caps options per question (e.g. at 4), offer exactly
 these 4 — don't add a 5th "nothing" option, it may make the call fail
 validation:
-- Missing tests / edge cases / error or exception cases
+- Missing tests
 - Security issues or leaks
 - Bugs
 - Performance issues
@@ -35,14 +35,13 @@ To decline entirely, an "Other" / free-text option (or a plain-text
 
 For each picked category, review only the files in scope and produce
 concrete findings:
-- **Missing tests/edge cases/error cases** and **Bugs** — spawn the
+- **Missing tests** and **Bugs** — spawn the
   `review-finder` subagent (a fast, cheap model — an unverified first
   pass) scoped to exactly the files in scope, once per category or
-  combined in one call. It flags missing tests/edge cases, missing error
-  or exception cases (an error return, raised exception, or failure
-  branch that exists in the code but has no test asserting on it), and
-  bugs. Don't ask for a test of styling, class names, wording, trivial
-  declarations or source text; see `.agents/docs/what-to-test.md`. Its
+  combined in one call. It flags missing tests and bugs. Report a missing
+  test only where `.agents/docs/what-to-test.md` ("When a review asks for
+  a test") calls for one, and pass that limit to the subagent; a bug in a
+  rare case is still a bug. Its
   output is candidates only and must be verified before being
   reported as a finding — drop anything that doesn't hold up. Fall back to
   the `code-review` skill or a manual read if the subagent is unavailable.

@@ -23,3 +23,19 @@ The project's own instructions (CLAUDE.md, AGENTS.md) win where they differ.
   an object can be created. Test the rule that uses them.
 - **One test per behaviour.** Extend or update the test that already covers
   it instead of adding a near copy.
+
+## When a review asks for a test
+
+A review asks for a missing test only for:
+
+- the main path of a new or changed behaviour,
+- a refusal or error that a person can meet,
+- a real bug the change fixes,
+- a rare case where a mistake loses or corrupts data, leaks a secret, lets
+  someone in who should not be, or moves money.
+
+It doesn't ask for a test of a behaviour already tested at another level,
+unless this level can break it in its own way. It still reports existing tests
+that were weakened, skipped or deleted without the intended change calling for
+it, and new tests that only check styling or wording. A bug in a rare case is
+still a `bugs` finding: only requests for tests are limited.

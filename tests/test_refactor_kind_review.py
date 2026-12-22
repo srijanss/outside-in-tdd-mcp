@@ -4,12 +4,12 @@ import json
 import subprocess
 from pathlib import Path
 
-from core.review_prompt import build_review_prompt
+from core.review_prompt import CATEGORY_DESCRIPTIONS, build_review_prompt
 from core.review_runner import ReviewManager
 from core.server import TDDServer
 
 NO_BEHAVIOUR_CHANGE = "this change must not change behaviour"
-MISSING_TESTS = "edge cases and error/exception paths"
+MISSING_TESTS = CATEGORY_DESCRIPTIONS["missing-tests"]
 DIFF = "+x = 1\n"
 SPLIT = {"featureName": "split-module", "kind": "refactor"}
 # A ledger entry with no kind is a tdd feature.

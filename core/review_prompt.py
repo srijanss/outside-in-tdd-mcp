@@ -23,14 +23,18 @@ If you find nothing, reply with ```json {{"findings": []}} ```.
 CATEGORY_DESCRIPTIONS = {
     "bugs": "logic errors, wrong conditions, unhandled states.",
     "missing-tests": (
-        "edge cases and error/exception paths; existing tests that were "
-        "weakened, skipped or deleted without the feature's intended change "
-        "calling for it (a test updated because the feature deliberately "
-        "changed that behaviour is not a finding). Ask for a test only when "
-        "behaviour someone relies on could break unnoticed; never ask for one "
-        "that checks styling, class names, markup, wording, trivial "
-        "declarations or the text of a source file, unless a security or "
-        "policy guard needs it. Report a new test that only does that."
+        "ask for a missing test only for the main path of a new or changed "
+        "behaviour, a refusal or error a person can meet, a real bug the "
+        "change fixes, or a rare case where a mistake loses or corrupts data, "
+        "leaks a secret, lets in someone who should not be, or moves money (a "
+        "rare-case bug is still a bugs finding); not for behaviour tested at "
+        "another level, unless this level can break it in its own way, and "
+        "never ask for one that checks styling, class names, markup, wording, "
+        "trivial declarations or source text, unless a security or policy "
+        "guard needs it. Report a new test that only does that, and existing "
+        "tests that were weakened, skipped or deleted without the feature's "
+        "intended change calling for it (a test updated because the feature "
+        "deliberately changed that behaviour is not a finding)."
     ),
     "security": (
         "injection, secret/credential leakage, unsafe subprocess or "
