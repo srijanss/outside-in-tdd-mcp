@@ -22,7 +22,12 @@ If you find nothing, reply with ```json {{"findings": []}} ```.
 
 CATEGORY_DESCRIPTIONS = {
     "bugs": "logic errors, wrong conditions, unhandled states.",
-    "missing-tests": "edge cases and error/exception paths.",
+    "missing-tests": (
+        "edge cases and error/exception paths; existing tests that were "
+        "weakened, skipped or deleted without the feature's intended change "
+        "calling for it (a test updated because the feature deliberately "
+        "changed that behaviour is not a finding)."
+    ),
     "security": (
         "injection, secret/credential leakage, unsafe subprocess or "
         "file-path handling."

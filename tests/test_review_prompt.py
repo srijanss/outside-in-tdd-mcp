@@ -81,3 +81,14 @@ def test_a_prompt_for_some_categories_asks_only_for_those():
     assert '"category": "bugs|security"' in prompt
     assert "missing-tests" not in prompt
     assert "performance" not in prompt
+
+
+def test_an_ordinary_feature_prompt_asks_about_weakened_tests_and_edge_cases():
+    features = [{"featureName": "add-thing", "kind": "tdd"}]
+
+    prompt = build_review_prompt(DIFF, features=features)
+
+    assert "edge cases and error/exception paths" in prompt
+    assert "existing tests that were weakened, skipped or deleted" in prompt
+    assert "without the feature's intended change calling for it" in prompt
+    assert "deliberately changed that behaviour is not a finding" in prompt
