@@ -2,20 +2,5 @@
   "adapter": "pytest-adapter",
   "adapterPath": "pytest-adapter-runner",
   "regressionScopeDefault": "changed",
-  "defaultTestDir": "tests/",
-  "reviewers": {
-    "default": {
-      "reviewer": "pi",
-      "model": "openai/gpt-6.2-sol",
-      "thinking": "medium"
-    },
-    "allowedModels": [
-      "openai/gpt-6-astra",
-      "openai/gpt-6.2-sol",
-      "openai/gpt-6.2-terra",
-      "opus",
-      "sonnet",
-      "haiku"
-    ]
-  }
+  "defaultTestDir": "tests/"
 }
