@@ -581,6 +581,151 @@ def test_a_provider_permission_denied_error_falls_back_to_the_next_model(repo):
     assert result["status"] == "done"
 
 
+def pi_reply(*usages, text='```json\n{"findings": []}\n```'):
+    """A pi run with one assistant message per usage; the last one answers."""
+    events = [
+        {"type": "message_end", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": text}],
+            "stopReason": "stop", **({} if usage is None else {"usage": usage})}}
+        for usage in usages
+    ]
+    events.append({"type": "agent_settled", "aborted": False})
+    return "\n".join(json.dumps(e) for e in events) + "\n"
+
+
+def pi_tokens(input, cache_write, cache_read, output, cost):
+    return {"input": input, "cacheWrite": cache_write, "cacheRead": cache_read,
+            "output": output, "cost": {"total": cost}}
+
+
+def test_a_pi_review_totals_the_usage_of_every_assistant_message(repo):
+    reply = pi_reply(pi_tokens(10, 1, 2, 3, 0.25), pi_tokens(20, 4, 5, 6, 0.5))
+
+    result, _ = run_review(repo, [reply])
+
+    assert result["usage"] == {
+        "input": 35, "cached_input": 7, "output": 9, "cost_usd": 0.75}
+
+
+def claude_reply(**fields):
+    return json.dumps({
+        "type": "result", "subtype": "success", "is_error": False,
+        "terminal_reason": "completed",
+        "result": '```json\n{"findings": []}\n```', **fields})
+
+
+def test_a_claude_review_stores_and_returns_its_usage(repo):
+    from core.review_rounds import list_rounds
+
+    first = commit(repo, "a.py")
+    commit(repo, "b.py")
+    reply = claude_reply(
+        usage={"input_tokens": 10, "cache_creation_input_tokens": 100,
+               "cache_read_input_tokens": 1000, "output_tokens": 7},
+        total_cost_usd=0.5)
+    manager = make_manager(repo, lambda argv, cwd, stdin: reply)
+
+    result = manager.await_result(
+        manager.start(f"{first}..HEAD", reviewer="claude"), timeout=10)
+
+    total = {"input": 110, "cached_input": 1000, "output": 7, "cost_usd": 0.5}
+    assert result["usage"] == total
+    [round_one] = list_rounds(
+        f"review:{first}", path=str(repo / ".tdd-review-rounds.json"))
+    assert round_one["usage"] == total
+
+
+@pytest.mark.parametrize(
+    "first_try",
+    [
+        # An answer that wasn't findings JSON, asked for again.
+        pi_reply(pi_tokens(1, 0, 0, 1, 0.25), text="sorry, no json"),
+        # A transient failure retried, then a quota error moving to another model.
+        pi_reply(pi_tokens(1, 0, 0, 1, 0.25)).replace(
+            '"stopReason": "stop"',
+            '"stopReason": "error", "errorMessage": "connection reset"'),
+        pi_reply(pi_tokens(1, 0, 0, 1, 0.25)).replace(
+            '"stopReason": "stop"',
+            '"stopReason": "error", "errorMessage": "429 rate limit"'),
+    ],
+)
+def test_tries_that_were_paid_for_count_in_the_usage(repo, first_try):
+    config = {"reviewers": {"default": {"model": "m/a"}, "fallbackModels": ["m/b"]}}
+
+    result, runner = run_review(
+        repo, [first_try, pi_reply(pi_tokens(10, 0, 0, 10, 0.5))], config=config)
+
+    assert len(runner.calls) == 2
+    assert result["usage"] == {
+        "input": 11, "cached_input": 0, "output": 11, "cost_usd": 0.75}
+
+
+@pytest.mark.parametrize("output", ["not json", "[1]"])
+def test_reading_usage_keeps_the_error_of_unreadable_claude_output(repo, output):
+    first = commit(repo, "a.py")
+    commit(repo, "b.py")
+    manager = make_manager(repo, lambda argv, cwd, stdin: output)
+
+    result = manager.await_result(
+        manager.start(f"{first}..HEAD", reviewer="claude"), timeout=10)
+
+    assert result["status"] == "failed"
+    assert result["error"].startswith("claude ")
+
+
+TOKENS = {"input": 2, "cached_input": 0, "output": 2}
+
+
+def claude_tokens(**overrides):
+    return {"input_tokens": 1, "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0, "output_tokens": 1, **overrides}
+
+
+@pytest.mark.parametrize(
+    "reviewer, replies, usage",
+    [
+        # Missing usage, on one message or one answer: no partial total.
+        ("pi", [pi_reply(None)], None),
+        ("pi", [pi_reply(pi_tokens(1, 0, 0, 1, 0.5), None)], None),
+        ("pi", [pi_reply(None, text="no json"), pi_reply(pi_tokens(1, 0, 0, 1, 0.5))],
+         None),
+        ("claude", [claude_reply()], None),
+        # Values that are not numbers.
+        ("pi", [pi_reply(pi_tokens("9", 0, 0, 1, 0.5))], None),
+        ("pi", [pi_reply({"input": 1})], None),
+        ("pi", [pi_reply("lots")], None),
+        ("claude", [claude_reply(usage=claude_tokens(output_tokens=None))], None),
+        ("claude", [claude_reply(usage=claude_tokens(input_tokens=float("nan")))], None),
+        # An unknown or zero cost leaves out only the cost.
+        ("pi", [pi_reply(pi_tokens(1, 0, 0, 1, 0.5), pi_tokens(1, 0, 0, 1, None))],
+         TOKENS),
+        ("pi", [pi_reply(pi_tokens(1, 0, 0, 1, 0.5), pi_tokens(1, 0, 0, 1, 0))],
+         TOKENS),
+        ("pi", [pi_reply(pi_tokens(1, 0, 0, 1, 0), pi_tokens(1, 0, 0, 1, 0))],
+         TOKENS),
+        ("claude", [claude_reply(usage=claude_tokens())],
+         {"input": 1, "cached_input": 0, "output": 1}),
+        # A message that used nothing costs nothing: the cost stays known.
+        ("pi", [pi_reply(pi_tokens(0, 0, 0, 0, 0), pi_tokens(2, 0, 0, 2, 0.5))],
+         {**TOKENS, "cost_usd": 0.5}),
+    ],
+)
+def test_usage_that_is_not_fully_known_is_left_out_without_affecting_the_review(
+    repo, reviewer, replies, usage
+):
+    first = commit(repo, "a.py")
+    commit(repo, "b.py")
+    runner = counting_runner(*replies)
+    manager = make_manager(repo, runner)
+
+    result = manager.await_result(
+        manager.start(f"{first}..HEAD", reviewer=reviewer), timeout=10)
+
+    assert (result["status"], result["findings"], result["decision"]) == (
+        "done", [], "done")
+    assert result.get("usage") == usage
+
+
 BAD_REQUEST = "OpenAI API error (400): Bad Request"
 
 

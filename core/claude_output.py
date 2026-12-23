@@ -1,8 +1,31 @@
 import json
 
+from core.review_usage import usage_entry
+
 
 class ClaudeReviewError(Exception):
     pass
+
+
+def claude_usage(stdout: str) -> list[dict | None]:
+    """The usage of the run, from its result (None if it isn't fully known);
+    empty when it reported none. Never raises: judging the output is
+    parse_claude_output's job."""
+    try:
+        data = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(data, dict) or "usage" not in data:
+        return []
+    usage = data["usage"]
+    if not isinstance(usage, dict):
+        return [None]
+    return [usage_entry(
+        (usage.get("input_tokens"), usage.get("cache_creation_input_tokens")),
+        usage.get("cache_read_input_tokens"),
+        usage.get("output_tokens"),
+        data.get("total_cost_usd"),
+    )]
 
 
 def parse_claude_output(stdout: str) -> dict:

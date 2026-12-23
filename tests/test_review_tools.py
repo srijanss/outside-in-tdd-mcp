@@ -651,6 +651,36 @@ def pi_error(message):
     return "\n".join(json.dumps(e) for e in events) + "\n"
 
 
+def pi_message(text, usage, stop_reason="stop"):
+    return {"type": "message_end", "message": {
+        "role": "assistant",
+        "content": [{"type": "text", "text": text}],
+        "stopReason": stop_reason,
+        "usage": usage}}
+
+
+def test_a_finished_pi_review_returns_and_records_the_usage_of_every_message(repo):
+    first = commit(repo, "a.py")
+    commit(repo, "b.py")
+    events = [
+        pi_message("reading", {"input": 100, "cacheWrite": 20, "cacheRead": 5,
+                               "output": 7, "cost": {"total": 0.25}}, "toolUse"),
+        pi_message('```json\n{"findings": []}\n```',
+                   {"input": 1, "cacheWrite": 2, "cacheRead": 300,
+                    "output": 40, "cost": {"total": 0.5}}),
+        {"type": "agent_settled", "aborted": False},
+    ]
+    stream = "\n".join(json.dumps(e) for e in events) + "\n"
+    server = make_server(repo, FakeRunner(stream))
+
+    result = run_review(server, first)
+    rounds = call(server, "list_review_rounds", scope=f"review:{first}")
+
+    total = {"input": 123, "cached_input": 305, "output": 47, "cost_usd": 0.75}
+    assert result["usage"] == total
+    assert rounds["rounds"][0]["usage"] == total
+
+
 def test_a_review_that_hits_a_quota_error_falls_back_to_the_next_allowed_model(repo):
     first = commit(repo, "a.py")
     commit(repo, "b.py")

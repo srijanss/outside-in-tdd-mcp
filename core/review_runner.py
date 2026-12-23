@@ -5,14 +5,15 @@ import uuid
 from contextlib import nullcontext
 from pathlib import Path
 
-from core.claude_output import ClaudeReviewError, parse_claude_output
-from core.pi_events import PiReviewError, parse_pi_events
+from core.claude_output import ClaudeReviewError, claude_usage, parse_claude_output
+from core.pi_events import PiReviewError, parse_pi_events, pi_usage
 from core.review_decision import MAX_ROUNDS, decide
 from core.review_findings import list_review_findings, record_review_finding
 from core.review_findings_parser import CATEGORIES, FindingsParseError, parse_findings
 from core.review_prompt import build_review_prompt
 from core.review_range import resolve_review_range
 from core.review_rounds import list_rounds, record_round
+from core.review_usage import add_usage
 from core.reviewers import (
     ReviewerProcessError,
     build_reviewer_command,
@@ -241,9 +242,11 @@ class ReviewManager:
         # Any failure must end in a terminal "failed" result: a review that
         # errors out must never look like one that found nothing.
         failures = []
+        # The usage of every try, filled as each one returns.
+        spent: list[dict | None] = []
         for command in commands:
             try:
-                findings = self._review_with_retry(command)
+                findings = self._review_with_retry(command, spent)
                 break
             except Exception as exc:
                 failures.append(f"{command['model'] or 'default model'}: {exc}")
@@ -262,6 +265,8 @@ class ReviewManager:
             # Findings outside the requested categories were not asked for.
             if categories is None or finding["category"] in categories
         ]
+        total = add_usage(spent)
+        usage = {"usage": total} if total else {}
         with self.findings_lock():
             for finding in tagged:
                 record_review_finding(scope, finding, path=self.findings_path)
@@ -273,6 +278,7 @@ class ReviewManager:
                     "reviewer": command["reviewer"],
                     "model": command["model"],
                     "findings": tagged,
+                    **usage,
                 },
                 path=self.rounds_path,
             )
@@ -282,6 +288,7 @@ class ReviewManager:
             "status": "done",
             "scope": scope,
             "findings": tagged,
+            **usage,
             **decide(
                 round_entry["round"],
                 live,
@@ -289,14 +296,14 @@ class ReviewManager:
             ),
         }
 
-    def _review_with_retry(self, command) -> list[dict]:
+    def _review_with_retry(self, command, spent) -> list[dict]:
         """One review, tried again on the same model after a transient
         reviewer failure (waits from reviewers.retryDelaysSeconds)."""
         delays = retry_delays(self.config)
         errors: list[str] = []
         while True:
             try:
-                return self._review_with_parse_retry(command)
+                return self._review_with_parse_retry(command, spent)
             except Exception as exc:
                 errors.append(str(exc))
                 transient = isinstance(exc, REVIEWER_ERRORS) and is_transient_error(
@@ -311,19 +318,31 @@ class ReviewManager:
                     raise ReviewerProcessError(listed) from exc
                 self.sleep(delays.pop(0))
 
-    def _review_with_parse_retry(self, command) -> list[dict]:
+    def _review_with_parse_retry(self, command, spent) -> list[dict]:
         try:
-            return self._review_once(command)
+            return self._review_once(command, spent)
         except FindingsParseError:
             # Models occasionally botch the JSON; one retry is cheap.
-            return self._review_once(command)
+            return self._review_once(command, spent)
 
-    def _review_once(self, command) -> list[dict]:
+    def _review_once(self, command, spent) -> list[dict]:
         output = self.runner(command["argv"], self.project_root, command["stdin"])
-        parse_output = (
-            parse_claude_output if command["reviewer"] == "claude" else parse_pi_events
+        read_usage, parse_output = (
+            (claude_usage, parse_claude_output)
+            if command["reviewer"] == "claude"
+            else (pi_usage, parse_pi_events)
         )
-        return parse_findings(parse_output(output)["text"])
+        usage = read_usage(output)
+        try:
+            text = parse_output(output)["text"]
+        except Exception:
+            # A failed try counts what it reported.
+            spent.extend(usage)
+            raise
+        # An answer was paid for, so its usage being absent makes the total
+        # unknown.
+        spent.extend(usage or [None])
+        return parse_findings(text)
 
     def await_result(self, review_id, timeout):
         review = self._reviews.get(review_id)
