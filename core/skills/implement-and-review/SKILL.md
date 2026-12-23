@@ -18,6 +18,9 @@ For each feature, in order:
    change with no behaviour to test gets no new test, and starts with
    `init_feature(kind="refactor")` instead of a RED.
 3. When `complete_feature` succeeds, commit the work (one or more commits).
+   If the project has project-mcp, then, before the review loop starts, read
+   `.agents/docs/project-mcp-calls.md` and call `get_dependents` as it says
+   under "Before the external review".
 4. Read `.agents/docs/review-loop.md` and follow it with `<start>` = the SHA
    from step 1. Pass the reviewer options through.
 

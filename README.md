@@ -638,7 +638,7 @@ skills, so a project needs no copies of them under `.claude/`, `.codex/`,
 `arguments` value, appended to the skill as `Arguments given: …`. A skill
 that says to read one of the shared workflow docs (`.agents/docs/review-loop.md`,
 `tdd-verify-protocol.md`, `tdd-regression-check.md`,
-`tdd-review-checklist.md`, `what-to-test.md`) is served with that doc's text appended, plus any
+`tdd-review-checklist.md`, `what-to-test.md`, `project-mcp-calls.md`) is served with that doc's text appended, plus any
 doc it refers to in turn, so it works in a project that has no `.agents/`.
 The served copies live in `core/skills/<name>/SKILL.md` and `core/docs/`
 (shipped as package data) and are kept identical to this repo's

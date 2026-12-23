@@ -47,6 +47,10 @@ Before writing a test, read `.agents/docs/what-to-test.md` and follow it: a
 change with no behaviour to test gets no new test, and starts with
 `init_feature(kind="refactor")` instead of a RED.
 
+If the project has project-mcp, read `.agents/docs/project-mcp-calls.md` and
+make its calls at their steps: `find_symbol` then `get_tests_for` before the
+first test, and `get_dependents` before changing shared code.
+
 For the RED phase, use `write_test_skeleton(testName)` instead of
 `write_test` — stub the test function(s) with TODO comments describing the
 cases to cover, but don't fill in real assertions yet. Write that skeleton
