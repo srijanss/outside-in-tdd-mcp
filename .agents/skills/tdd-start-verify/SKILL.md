@@ -9,6 +9,11 @@ also have been given a `reviewFindingId`/`reviewFindingScope` pair — that
 means this feature is the fix for a finding handed off by
 `tdd-review`/`diff-review`.
 
+If the project has project-mcp, read `.agents/docs/project-mcp-calls.md`. Call
+`find_symbol` then `get_tests_for` first, before proposing or confirming a test
+file, so an existing one they find can be proposed (a test file the caller gave
+stays). Later, call `get_dependents` before changing shared code.
+
 Before calling `init_feature`, resolve both — don't guess silently:
 
 - If the feature name is missing, ask for it and wait for the answer.
@@ -32,12 +37,6 @@ Before calling `init_feature`, resolve both — don't guess silently:
   convention). State what was inferred as part of normal narration before
   calling `init_feature` so it can be corrected, but don't stop and wait for
   confirmation the way missing feature name/test target require.
-
-If the project has project-mcp, read `.agents/docs/project-mcp-calls.md`.
-While resolving the test target, before `init_feature`, call `find_symbol`
-then `get_tests_for`, so an existing test file they find can be the target (a
-test file the caller gave stays). Later, call `get_dependents` before changing
-shared code.
 
 Once the feature name and test file are settled and `targetFiles` inferred,
 using the outside-in-tdd MCP server's tools (not other file-editing tools in
