@@ -9,10 +9,13 @@ also have been given a `reviewFindingId`/`reviewFindingScope` pair — that
 means this feature is the fix for a finding handed off by
 `tdd-review`/`diff-review`.
 
-If the project has project-mcp, read `.agents/docs/project-mcp-calls.md`. Call
-`find_symbol` then `get_tests_for` first, before proposing or confirming a test
-file, so an existing one they find can be proposed (a test file the caller gave
-stays). Later, call `get_dependents` before changing shared code.
+If the project has project-mcp, read `.agents/docs/project-mcp-calls.md`. As
+soon as the feature name and the test target are both known (after asking for a
+missing one, see below), and before proposing a test file or calling
+`init_feature`, call `find_symbol` then `get_tests_for`. A test file the caller
+gave stays. For a directory, propose a test they find only if it is inside that
+directory; otherwise propose a new path there as described below. Later, call
+`get_dependents` before changing shared code.
 
 Before calling `init_feature`, resolve both — don't guess silently:
 

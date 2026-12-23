@@ -22,7 +22,7 @@ helpers need none.
 ## For every call
 
 - Use the full dotted name. A short name can wrongly return "none found".
-- "None found" is not proof: confirm with `grep`, because imports through
-  another module are missed.
+- "None found" is not proof, and a list can be incomplete: confirm with `grep`,
+  because imports through another module are missed.
 - Skip the step when project-mcp is not available, fails, or the change has no
   such symbol (styling, copy, configuration). Never stop or wait for it.
