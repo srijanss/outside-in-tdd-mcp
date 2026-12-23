@@ -33,6 +33,12 @@ Before calling `init_feature`, resolve both — don't guess silently:
   calling `init_feature` so it can be corrected, but don't stop and wait for
   confirmation the way missing feature name/test target require.
 
+If the project has project-mcp, read `.agents/docs/project-mcp-calls.md`.
+While resolving the test target, before `init_feature`, call `find_symbol`
+then `get_tests_for`, so an existing test file they find can be the target (a
+test file the caller gave stays). Later, call `get_dependents` before changing
+shared code.
+
 Once the feature name and test file are settled and `targetFiles` inferred,
 using the outside-in-tdd MCP server's tools (not other file-editing tools in
 place of them), start the feature with
@@ -46,10 +52,6 @@ below).
 Before writing a test, read `.agents/docs/what-to-test.md` and follow it: a
 change with no behaviour to test gets no new test, and starts with
 `init_feature(kind="refactor")` instead of a RED.
-
-If the project has project-mcp, read `.agents/docs/project-mcp-calls.md` and
-make its calls at their steps: `find_symbol` then `get_tests_for` before the
-first test, and `get_dependents` before changing shared code.
 
 For the RED phase, use `write_test_skeleton(testName)` instead of
 `write_test` — stub the test function(s) with TODO comments describing the
