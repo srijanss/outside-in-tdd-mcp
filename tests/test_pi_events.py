@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from core.pi_events import PiReviewError, parse_pi_events
+from core.claude_output import claude_usage
+from core.pi_events import PiReviewError, parse_pi_events, pi_usage
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -50,6 +51,14 @@ def test_a_settled_run_returns_the_final_assistant_text_from_a_real_capture():
 def test_a_run_that_did_not_cleanly_finish_raises_instead_of_returning_text(stream, message):
     with pytest.raises(PiReviewError, match=message):
         parse_pi_events(stream)
+
+
+def test_a_reply_without_usage_is_unknown_and_no_reply_reports_nothing():
+    assert pi_usage(ndjson(assistant("x"))) == [None]
+    assert claude_usage(json.dumps({"type": "result", "is_error": True})) == [None]
+
+    assert pi_usage(ndjson({"type": "agent_start"})) == []
+    assert claude_usage("not json") == []
 
 
 def test_stray_non_json_lines_are_skipped_but_garbage_alone_still_fails():

@@ -33,17 +33,14 @@ def _message_usage(usage) -> dict | None:
 
 def pi_usage(stream: str) -> list[dict | None]:
     """The usage of each assistant message in the session (None where it
-    isn't known); empty when the session reported none at all."""
-    messages = [
-        e["message"]
+    isn't known); empty when the model never replied."""
+    return [
+        _message_usage(e["message"].get("usage"))
         for e in _load_events(stream)
         if e["type"] == "message_end"
         and isinstance(e.get("message"), dict)
         and e["message"].get("role") == "assistant"
     ]
-    if not any("usage" in message for message in messages):
-        return []
-    return [_message_usage(message.get("usage")) for message in messages]
 
 
 def parse_pi_events(stream: str) -> dict:

@@ -9,15 +9,15 @@ class ClaudeReviewError(Exception):
 
 def claude_usage(stdout: str) -> list[dict | None]:
     """The usage of the run, from its result (None if it isn't fully known);
-    empty when it reported none. Never raises: judging the output is
+    empty when there is no result. Never raises: judging the output is
     parse_claude_output's job."""
     try:
         data = json.loads(stdout)
     except (ValueError, RecursionError):
         return []
-    if not isinstance(data, dict) or "usage" not in data:
+    if not isinstance(data, dict) or data.get("type") != "result":
         return []
-    usage = data["usage"]
+    usage = data.get("usage")
     if not isinstance(usage, dict):
         return [None]
     return [usage_entry(

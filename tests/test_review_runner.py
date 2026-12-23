@@ -690,6 +690,13 @@ def claude_tokens(**overrides):
         ("pi", [pi_reply(None, text="no json"), pi_reply(pi_tokens(1, 0, 0, 1, 0.5))],
          None),
         ("claude", [claude_reply()], None),
+        # A failed try whose reply reports no usage may still have been paid for.
+        ("pi", [pi_reply(None).replace(
+            '"stopReason": "stop"',
+            '"stopReason": "error", "errorMessage": "connection reset"'),
+            pi_reply(pi_tokens(1, 0, 0, 1, 0.5))], None),
+        ("claude", [claude_reply(is_error=True, result="connection reset"),
+                    claude_reply(usage=claude_tokens(), total_cost_usd=0.5)], None),
         # Values that are not numbers.
         ("pi", [pi_reply(pi_tokens("9", 0, 0, 1, 0.5))], None),
         ("pi", [pi_reply({"input": 1})], None),
